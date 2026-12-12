@@ -245,6 +245,20 @@ jobs:
           strings dist/Image | grep -E 'Robinhood: |oplusVersion' | sort -u || true
           strings dist/Image | grep -q 'Adaptive Deadline I/O Scheduler' && echo 'ADIOS: built in' || echo 'ADIOS: not found'
           strings dist/Image | grep -q 'KernelSU' && echo "KernelSU-Next: built in" || echo "KernelSU-Next: not found"
+          # Save vmlinux.symvers (export CRCs) for KMI checks against stock modules
+          SYMVERS=$(find -L dist bazel-bin/common/kernel_aarch64 -maxdepth 1 -name 'vmlinux.symvers' 2>/dev/null | head -1)
+          [ -n "$SYMVERS" ] || SYMVERS=$(find out -name 'vmlinux.symvers' -path '*kernel_aarch64*' 2>/dev/null | grep -v -E 'kasan|kcsan|16k' | head -1)
+          mkdir -p ~/upload
+          if [ -n "$SYMVERS" ]; then
+            cp "$SYMVERS" ~/upload/vmlinux.symvers
+            echo "vmlinux.symvers: $(wc -l < ~/upload/vmlinux.symvers) symbols"
+            echo "=== SYMVERS BEGIN ==="
+            gzip -9c ~/upload/vmlinux.symvers | base64 -w 0
+            echo
+            echo "=== SYMVERS END ==="
+          else
+            echo "::warning::vmlinux.symvers not found"
+          fi
           df -h ~
 
       - name: KMI check vs stock klee modules
