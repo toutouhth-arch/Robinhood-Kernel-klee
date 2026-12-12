@@ -41,28 +41,23 @@ on:
         required: true
         default: true
         type: boolean
-      gki_ref_hyperos:
-        description: "HyperOS kernel: GKI commit (6.6.118, same as stock HyperOS 4)"
-        required: true
+      gki_ref:
+        description: "GKI commit for common (default 6.6.118, same as stock HyperOS 4). Empty = latest android15-6.6-lts"
+        required: false
         default: "c4127a25dcf3c8923daffa62632816f6acf0e135"
-        type: string
-      gki_ref_aosp:
-        description: "AOSP kernel: GKI commit, or sublevel:N (default 6.6.162, same as AOSP ROMs)"
-        required: true
-        default: "sublevel:162"
         type: string
       release_tag:
         description: "Publish a GitHub Release with this tag (e.g. v1.0). Empty = no release"
         required: false
         default: ""
         type: string
-      aosp_modules_repo:
-        description: "AOSP klee modules (git repo, branch) for the AOSP KMI check. Empty = skip"
+      stock_modules_repo:
+        description: "Optional: git repo with stock klee modules (*.ko) for the KMI check. Empty = skip"
         required: false
-        default: "https://github.com/xiaomi-klee-devs/android_device_xiaomi_klee-kernel lineage-24.0"
+        default: ""
         type: string
       image_run_id:
-        description: "Repack only: run ID of an earlier build to reuse its kernels (empty = full build)"
+        description: "Repack only: run ID of an earlier build to reuse its Image (empty = full build)"
         required: false
         default: ""
         type: string
@@ -73,15 +68,11 @@ env:
 
 jobs:
   build:
-    if: ${{ inputs.image_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [hyperos, aosp]
     permissions:
-      contents: read
+      contents: write
+      actions: read
     steps:
       - name: Checkout Robinhood
         uses: actions/checkout@v4
@@ -89,6 +80,7 @@ jobs:
           path: robinhood
 
       - name: Free disk space
+        if: ${{ inputs.image_run_id == '' }}
         uses: jlumbroso/free-disk-space@main
         with:
           tool-cache: true
@@ -100,6 +92,7 @@ jobs:
           swap-storage: false
 
       - name: Install dependencies
+        if: ${{ inputs.image_run_id == '' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y git python3 python-is-python3 curl zip unzip bc bison flex \
@@ -112,28 +105,18 @@ jobs:
           git config --global user.email "ci@robinhood.local"
 
       - name: Sync GKI source (${{ env.GKI_BRANCH }})
+        if: ${{ inputs.image_run_id == '' }}
         run: |
           mkdir -p ~/kernel && cd ~/kernel
           repo init -u "$GKI_MANIFEST" -b "$GKI_BRANCH" --depth=1
           repo sync -c -j$(nproc) --no-tags --no-clone-bundle --optimized-fetch
           cd common
-          if [ "${{ matrix.variant }}" = hyperos ]; then REF="${{ inputs.gki_ref_hyperos }}"; else REF="${{ inputs.gki_ref_aosp }}"; fi
-          URL=https://android.googlesource.com/kernel/common
-          case "$REF" in sublevel:*)
-            # Newest commit of android15-6.6 (or -lts) that is still 6.6.N
-            N=${REF#sublevel:}; REF=
-            for B in android15-6.6 android15-6.6-lts; do
-              git fetch -q --shallow-since=2026-01-01 "$URL" refs/heads/$B || continue
-              REF=$(python3 "$GITHUB_WORKSPACE/robinhood/scripts/find_sublevel.py" FETCH_HEAD "$N") && break
-              REF=
-            done
-            [ -n "$REF" ] || { echo "No android15-6.6 commit with SUBLEVEL $N"; exit 1; }
-            echo "6.6.$N commit: $REF";;
-          esac
+          REF="${{ inputs.gki_ref }}"
           if [ -n "$REF" ]; then
             # Build on the same GKI commit as the stock kernel, so MediaTek/Xiaomi
             # vendor modules see the same kernel internals they were built against.
-            if ! git cat-file -e "$REF^{commit}" 2>/dev/null && ! git fetch --depth=1 "$URL" "$REF"; then
+            URL=https://android.googlesource.com/kernel/common
+            if ! git fetch --depth=1 "$URL" "$REF"; then
               git fetch --shallow-since=2026-05-01 "$URL" refs/heads/android15-6.6
             fi
             git checkout -q "$REF" 2>/dev/null || git checkout -q FETCH_HEAD
@@ -144,7 +127,7 @@ jobs:
           df -h ~
 
       - name: Add KernelSU-Next
-        if: ${{ inputs.root == 'kernelsu-next' }}
+        if: ${{ inputs.image_run_id == '' && inputs.root == 'kernelsu-next' }}
         run: |
           cd ~/kernel
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" | bash -
@@ -166,7 +149,7 @@ jobs:
           echo "CONFIG_KSU=y" >> common/arch/arm64/configs/gki_defconfig
 
       - name: Add Baseband-guard
-        if: ${{ inputs.baseband_guard }}
+        if: ${{ inputs.image_run_id == '' && inputs.baseband_guard }}
         run: |
           cd ~/kernel
           curl -LSs https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash
@@ -183,7 +166,7 @@ jobs:
           echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
 
       - name: Add ADIOS I/O scheduler
-        if: ${{ inputs.adios }}
+        if: ${{ inputs.image_run_id == '' && inputs.adios }}
         run: |
           set -euo pipefail
           ADIOS_COMMIT=8e7feddde8a3bc5206f6592eaa16908be59bed68
@@ -235,6 +218,7 @@ jobs:
           printf 'CONFIG_MQ_IOSCHED_ADIOS=y\nCONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y\n' >> ~/kernel/common/arch/arm64/configs/gki_defconfig
 
       - name: Apply Robinhood changes
+        if: ${{ inputs.image_run_id == '' }}
         run: |
           OPLUS=n
           [ "${{ inputs.oplus_compat }}" = "true" ] && OPLUS=y
@@ -242,21 +226,15 @@ jobs:
           [ "${{ inputs.power_profile }}" = "true" ] && POWER=y
           bash robinhood/scripts/apply.sh "$GITHUB_WORKSPACE/robinhood" ~/kernel/common \
             '${{ inputs.kernel_name }}' "$OPLUS" '${{ inputs.oplus_project }}' "$POWER"
-          if [ "${{ matrix.variant }}" = aosp ]; then
-            # AOSP ROM modules are built with user namespaces (from_kuid/make_kuid exports)
-            echo "CONFIG_USER_NS=y" >> ~/kernel/common/arch/arm64/configs/gki_defconfig
-          fi
           # Kleaf can add "-maybe-dirty" to the version: remove it
           sed -i 's/-maybe-dirty//g' ~/kernel/build/kernel/kleaf/impl/stamp.bzl 2>/dev/null || true
           cd ~/kernel/common && git add -A && git commit -qm "Robinhood Kernel" || true
 
       - name: Build (Kleaf)
+        if: ${{ inputs.image_run_id == '' }}
         run: |
           cd ~/kernel
-          # AOSP ROMs ship modules built against an untrimmed kernel: keep every export
-          TRIM=
-          [ "${{ matrix.variant }}" = aosp ] && TRIM=--notrim
-          tools/bazel run --config=fast --config=stamp --lto=thin $TRIM \
+          tools/bazel run --config=fast --config=stamp --lto=thin \
             //common:kernel_aarch64_dist -- --destdir=$HOME/kernel/dist
           ls -la dist | head -50
           echo "=== Kernel version ==="
@@ -271,9 +249,6 @@ jobs:
           SYMVERS=$(find -L dist bazel-bin/common/kernel_aarch64 -maxdepth 1 -name 'vmlinux.symvers' 2>/dev/null | head -1)
           [ -n "$SYMVERS" ] || SYMVERS=$(find out -name 'vmlinux.symvers' -path '*kernel_aarch64*' 2>/dev/null | grep -v -E 'kasan|kcsan|16k' | head -1)
           mkdir -p ~/upload
-          cp dist/Image ~/upload/Image
-          strings dist/Image | sed -n 's/^Linux version 6\.6\.\([0-9]*\).*/\1/p' | head -1 > ~/upload/sublevel
-          echo "Sublevel: $(cat ~/upload/sublevel)"
           if [ -n "$SYMVERS" ]; then
             cp "$SYMVERS" ~/upload/vmlinux.symvers
             echo "vmlinux.symvers: $(wc -l < ~/upload/vmlinux.symvers) symbols"
@@ -286,13 +261,12 @@ jobs:
           fi
           df -h ~
 
-      - name: KMI check vs AOSP klee modules
+      - name: KMI check vs stock klee modules
         id: kmi
-        if: ${{ matrix.variant == 'aosp' && inputs.aosp_modules_repo != '' }}
+        if: ${{ inputs.image_run_id == '' && inputs.stock_modules_repo != '' }}
         continue-on-error: true
         run: |
-          set -- ${{ inputs.aosp_modules_repo }}
-          git clone -q --depth=1 ${2:+-b "$2"} "$1" ~/stock
+          git clone -q --depth=1 "${{ inputs.stock_modules_repo }}" ~/stock
           echo "Stock modules: $(strings $(find ~/stock -name '*.ko' | head -1) | grep -m1 '^vermagic=')"
           SYMVERS=$(find -L ~/kernel/dist ~/kernel/bazel-bin/common/kernel_aarch64 -maxdepth 1 -name 'vmlinux.symvers' 2>/dev/null | head -1)
           [ -n "$SYMVERS" ] || SYMVERS=$(find ~/kernel/out -name 'vmlinux.symvers' -path '*kernel_aarch64*' 2>/dev/null | grep -v -E 'kasan|kcsan|16k' | head -1)
@@ -304,44 +278,26 @@ jobs:
             $(find ~/stock -name '*.ko' -printf '%h\n' | sort -u) | tee ~/upload/KMI_CHECK.txt
           { echo '### KMI check'; echo '```'; tail -n 60 ~/upload/KMI_CHECK.txt; echo '```'; } >> $GITHUB_STEP_SUMMARY
 
-      - name: Upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: Image-${{ matrix.variant }}
-          path: ~/upload/*
-
-  package:
-    needs: build
-    if: ${{ always() && (needs.build.result == 'success' || inputs.image_run_id != '') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Checkout Robinhood
-        uses: actions/checkout@v4
-        with:
-          path: robinhood
-
-      - name: Get kernels
+      - name: "Repack only: get Image from run ${{ inputs.image_run_id }}"
+        if: ${{ inputs.image_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          run-id: ${{ inputs.image_run_id || github.run_id }}
+          run-id: ${{ inputs.image_run_id }}
           github-token: ${{ github.token }}
-          pattern: Image-*
-          path: ${{ runner.temp }}/k
+          pattern: Robinhood-klee-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/prev
 
-      - name: Check kernels
+      - name: "Repack only: prepare"
+        if: ${{ inputs.image_run_id != '' }}
         run: |
-          sudo apt-get install -y lz4 >/dev/null
-          for v in hyperos aosp; do
-            d="$RUNNER_TEMP/k/Image-$v"
-            test -f "$d/Image" && test -s "$d/sublevel"
-            echo "$v: $(strings "$d/Image" | grep -m1 'Linux version' | cut -d' ' -f1-3)"
-          done
-          [ "$(cat $RUNNER_TEMP/k/Image-hyperos/sublevel)" -lt "$(cat $RUNNER_TEMP/k/Image-aosp/sublevel)" ] \
-            || { echo "AOSP kernel must be newer than HyperOS kernel"; exit 1; }
-          find "$RUNNER_TEMP/k" -name KMI_CHECK.txt -exec tail -n 4 {} \;
+          ls -la "$RUNNER_TEMP/prev"
+          test -f "$RUNNER_TEMP/prev/Image"
+          mkdir -p ~/kernel/dist ~/upload
+          cp "$RUNNER_TEMP/prev/Image" ~/kernel/dist/Image
+          [ -f "$RUNNER_TEMP/prev/KMI_CHECK.txt" ] && cp "$RUNNER_TEMP/prev/KMI_CHECK.txt" ~/upload/
+          echo "=== Reused kernel ==="
+          strings ~/kernel/dist/Image | grep -m1 'Linux version'
 
       - name: Package AnyKernel3
         run: |
@@ -367,33 +323,29 @@ jobs:
           curl -fsSL -o magisk.apk "$MAGISK_URL"
           mkdir -p magisk64
           unzip -o -j magisk.apk 'lib/arm64-v8a/*' -d magisk64
+          ls -la magisk64
           cp magisk64/libmagiskboot.so ak3/tools/magiskboot
           cp magisk64/libbusybox.so ak3/tools/busybox
           if [ -f magisk64/libmagiskpolicy.so ]; then cp magisk64/libmagiskpolicy.so ak3/tools/magiskpolicy; else rm -f ak3/tools/magiskpolicy; fi
           chmod 755 ak3/tools/*
           for t in magiskboot busybox; do
+            file ak3/tools/$t
             file ak3/tools/$t | grep -q 'ARM aarch64' || { echo "ERROR: $t is not arm64"; exit 1; }
           done
-
-          # Both kernels; anykernel.sh picks one from the ROM's vendor modules
-          mkdir -p ~/upload
-          for v in hyperos aosp; do
-            mkdir -p ak3/kernels/$v
-            cp "$RUNNER_TEMP/k/Image-$v/Image" ak3/kernels/$v/Image
-            cp "$RUNNER_TEMP/k/Image-$v/sublevel" ak3/kernels/$v/sublevel
-            [ -f "$RUNNER_TEMP/k/Image-$v/KMI_CHECK.txt" ] && cp "$RUNNER_TEMP/k/Image-$v/KMI_CHECK.txt" ~/upload/KMI_CHECK-$v.txt
-          done
+          cp kernel/dist/Image ak3/Image
           ZIP="Robinhood${NAME#-Robinhood}-klee-${{ inputs.root }}-$(date +%Y%m%d).zip"
           (cd ak3 && zip -r9 "../$ZIP" . -x '*.placeholder')
-          mv "$ZIP" ~/upload/
+          mkdir -p ~/upload && mv "$ZIP" ~/upload/
+          cp kernel/dist/Image ~/upload/
 
-          # Flashable boot.img (fastboot) for HyperOS, same layout as stock klee boot.img
+          # Flashable boot.img (fastboot), same layout as stock klee boot.img
           curl -fsSL "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT" | base64 -d > avbtool.py
           python3 -c "import ast,sys; ast.parse(open('avbtool.py').read())"
-          lz4 -l -12 -f "$RUNNER_TEMP/k/Image-hyperos/Image" Image.lz4
-          BOOT="boot-Robinhood${NAME#-Robinhood}-klee-hyperos.img"
+          lz4 -l -12 -f kernel/dist/Image Image.lz4
+          BOOT="boot-Robinhood${NAME#-Robinhood}-klee.img"
           python3 "$GITHUB_WORKSPACE/robinhood/scripts/mkboot.py" Image.lz4 \
             "$GITHUB_WORKSPACE/robinhood/scripts/klee-boot.props" avbtool.py "$BOOT"
+          python3 avbtool.py info_image --image "$BOOT" | head -20
           mv "$BOOT" ~/upload/
           (cd ~/upload && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
@@ -412,6 +364,6 @@ jobs:
           cd "$GITHUB_WORKSPACE/robinhood"
           NOTES="release-notes/$TAG.md"
           [ -f "$NOTES" ] || { echo "Missing $NOTES"; exit 1; }
-          gh release create "$TAG" ~/upload/*.zip ~/upload/*.img ~/upload/SHA256SUMS.txt \
+          gh release create "$TAG" ~/upload/*.zip ~/upload/*.img ~/upload/SHA256SUMS.txt $(ls ~/upload/KMI_CHECK.txt 2>/dev/null) \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Robinhood Kernel $TAG for POCO X8 Pro (klee)" --notes-file "$NOTES"
