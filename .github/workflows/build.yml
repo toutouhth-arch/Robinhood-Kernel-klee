@@ -31,11 +31,6 @@ on:
         required: true
         default: true
         type: boolean
-      adios:
-        description: "ADIOS I/O scheduler (default scheduler)"
-        required: true
-        default: true
-        type: boolean
       power_profile:
         description: "Power profile: less heat, longer battery"
         required: true
@@ -165,58 +160,6 @@ jobs:
           grep -n -A12 '^config LSM$' common/security/Kconfig | grep default
           echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
 
-      - name: Add ADIOS I/O scheduler
-        if: ${{ inputs.image_run_id == '' && inputs.adios }}
-        run: |
-          set -euo pipefail
-          ADIOS_COMMIT=8e7feddde8a3bc5206f6592eaa16908be59bed68
-          git clone -q https://github.com/firelzrd/adios ~/adios
-          git -C ~/adios checkout -q $ADIOS_COMMIT
-          B=~/kernel/common/block
-          # Take block/adios.c from the newest stable patch for 6.12 (closest to 6.6)
-          awk '/^\+\+\+ b\/block\/adios.c/{f=1;next} f&&/^diff --git/{f=0} f&&/^@@/{next} f&&/^\\ No newline/{next} f{sub(/^\+/,""); print}' \
-            ~/adios/patches/stable/0001-linux6.12.44-ADIOS-3.3.0.patch > $B/adios.c
-          test -s $B/adios.c
-          ! grep -n '^\\ No newline' $B/adios.c
-          tail -n 2 $B/adios.c
-          # 6.6 has no BLK_FEAT_ROTATIONAL (6.11+): use the queue flag
-          sed -i 's/!!(q->limits.features & BLK_FEAT_ROTATIONAL)/!blk_queue_nonrot(q)/' $B/adios.c
-          ! grep -n 'BLK_FEAT_' $B/adios.c
-          grep -m1 -n 'ADIOS_VERSION' $B/adios.c
-          # Kconfig and Makefile
-          python3 - "$B" <<'PY'
-          import sys, re
-          b = sys.argv[1]
-          k = open(b + "/Kconfig.iosched").read()
-          if "MQ_IOSCHED_ADIOS" not in k:
-              add = ("config MQ_IOSCHED_ADIOS\n\ttristate \"Adaptive Deadline I/O scheduler\"\n\tdefault y\n"
-                     "\thelp\n\t  Adaptive Deadline I/O Scheduler (ADIOS).\n\n"
-                     "config MQ_IOSCHED_DEFAULT_ADIOS\n\tbool \"ADIOS as default MQ I/O scheduler\"\n"
-                     "\tdepends on MQ_IOSCHED_ADIOS=y\n\tdefault y\n\n")
-              k = k.replace("config IOSCHED_BFQ", add + "config IOSCHED_BFQ", 1)
-              assert "MQ_IOSCHED_ADIOS" in k
-              open(b + "/Kconfig.iosched", "w").write(k)
-          m = open(b + "/Makefile").read()
-          if "adios.o" not in m:
-              m = m.replace("obj-$(CONFIG_MQ_IOSCHED_KYBER)\t+= kyber-iosched.o\n",
-                            "obj-$(CONFIG_MQ_IOSCHED_KYBER)\t+= kyber-iosched.o\nobj-$(CONFIG_MQ_IOSCHED_ADIOS)\t+= adios.o\n", 1)
-              assert "adios.o" in m
-              open(b + "/Makefile", "w").write(m)
-          # Default scheduler: ADIOS for every blk-mq queue (same rule as upstream ADIOS)
-          e = open(b + "/elevator.c").read()
-          if "CONFIG_MQ_IOSCHED_DEFAULT_ADIOS" not in e:
-              mq = re.search(r"\treturn elevator_find_get\((.*)\"mq-deadline\"\);\n", e)
-              assert mq, "mq-deadline default not found"
-              anchor = "\tif (q->nr_hw_queues != 1 &&\n"
-              i = e.index(anchor, e.index("elevator_get_default"))
-              ins = ("#ifdef CONFIG_MQ_IOSCHED_DEFAULT_ADIOS\n\treturn elevator_find_get(%s\"adios\");\n#endif\n" % mq.group(1))
-              e = e[:i] + ins + e[i:]
-              open(b + "/elevator.c", "w").write(e)
-          PY
-          grep -n -A12 'elevator_get_default(struct' $B/elevator.c
-          grep -n adios $B/Makefile
-          printf 'CONFIG_MQ_IOSCHED_ADIOS=y\nCONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y\n' >> ~/kernel/common/arch/arm64/configs/gki_defconfig
-
       - name: Apply Robinhood changes
         if: ${{ inputs.image_run_id == '' }}
         run: |
@@ -243,7 +186,6 @@ jobs:
             && echo "Short version string: OK" || echo "::warning::version string is not short"
           echo "=== Robinhood features in Image ==="
           strings dist/Image | grep -E 'Robinhood: |oplusVersion' | sort -u || true
-          strings dist/Image | grep -q 'Adaptive Deadline I/O Scheduler' && echo 'ADIOS: built in' || echo 'ADIOS: not found'
           strings dist/Image | grep -q 'KernelSU' && echo "KernelSU-Next: built in" || echo "KernelSU-Next: not found"
           # Save vmlinux.symvers (export CRCs) for KMI checks against stock modules
           SYMVERS=$(find -L dist bazel-bin/common/kernel_aarch64 -maxdepth 1 -name 'vmlinux.symvers' 2>/dev/null | head -1)
