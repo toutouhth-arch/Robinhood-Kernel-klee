@@ -242,6 +242,10 @@ jobs:
           [ "${{ inputs.power_profile }}" = "true" ] && POWER=y
           bash robinhood/scripts/apply.sh "$GITHUB_WORKSPACE/robinhood" ~/kernel/common \
             '${{ inputs.kernel_name }}' "$OPLUS" '${{ inputs.oplus_project }}' "$POWER"
+          if [ "${{ matrix.variant }}" = aosp ]; then
+            # AOSP ROM modules are built with user namespaces (from_kuid/make_kuid exports)
+            echo "CONFIG_USER_NS=y" >> ~/kernel/common/arch/arm64/configs/gki_defconfig
+          fi
           # Kleaf can add "-maybe-dirty" to the version: remove it
           sed -i 's/-maybe-dirty//g' ~/kernel/build/kernel/kleaf/impl/stamp.bzl 2>/dev/null || true
           cd ~/kernel/common && git add -A && git commit -qm "Robinhood Kernel" || true
