@@ -1,0 +1,4 @@
+# AVB properties of the stock klee boot.img (HyperOS 4, EEA)
+com.android.build.boot.os_version:15
+com.android.build.boot.fingerprint:alps/hal_mgvi_64_64only_armv82/mgvi_64_64only_armv82:15/AP3A.240905.015.A2/OS4.0.7.1.XPJEU:user/release-keys
+com.android.build.boot.security_patch:2026-10-01
