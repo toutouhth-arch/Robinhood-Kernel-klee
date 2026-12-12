@@ -19,6 +19,8 @@ By **@dv_Achraf** (Telegram).
 - ADIOS I/O scheduler
 - Baseband-guard: protects critical partitions from root apps
 - KernelSU-Next built in, with SuSFS support
+- Robinhood Control module: bypass charging (manual, in games, or charge limit)
+- Robinhood Performance module: performance mode with foreground boost (uclamp) and heat guard
 - Flash with Kernel Flasher, recovery or fastboot
 - Kernel name: `6.6.118-Robinhood-v1.0`
 
