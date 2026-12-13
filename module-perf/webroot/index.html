@@ -191,7 +191,7 @@ async function refresh() {
   Object.keys(s).filter((k) => k.startsWith("cpu_policy")).forEach((k, i) => {
     const [cur, min, max] = s[k].split(" ");
     const d = document.createElement("div"); d.className = "stat";
-    d.innerHTML = "<b>" + ghz(cur) + " GHz</b><span>Cluster " + (i + 1) + " · " + ghz(min) + "–" + ghz(max) + "</span>";
+    d.innerHTML = "<b>" + ghz(cur) + " GHz</b><span>C" + (i + 1) + " · " + ghz(min) + "–" + ghz(max) + "</span>";
     box.appendChild(d);
   });
   if (!loaded) {

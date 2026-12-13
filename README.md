@@ -21,7 +21,7 @@ By **@dv_Achraf** (Telegram).
 - Baseband-guard: protects critical partitions from root apps
 - KernelSU-Next built in, with SuSFS support
 - Robinhood Control module: bypass charging (manual, in games, or charge limit)
-- Robinhood Performance module: performance mode with foreground boost (uclamp) and heat guard
+- Robinhood Performance module: Smart mode (games, reading, browsing, screen off) or Manual profiles: Battery, Balanced, Performance
 - Flash with Kernel Flasher, recovery or fastboot
 - Kernel name: `6.6.x-Robinhood-v1.0`
 
