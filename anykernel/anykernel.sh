@@ -31,7 +31,7 @@ PATCH_VBMETA_FLAG=auto;
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
 . tools/ak3-core.sh;
 
-### ROM check: this zip is for one ROM type (HyperOS or AOSP)
+### Kernel choice: the ROM's kernel modules decide (HyperOS or AOSP kernel)
 # The ROM's vendor modules decide: HyperOS ships stock GKI modules
 # (vermagic 6.6.x-android15-...), AOSP ROMs ship their own build.
 rh_slot() {
@@ -67,32 +67,48 @@ rh_is_hyperos() {
   return 1;
 }
 
-ZIP_ROM=$(cat $AKHOME/variant 2>/dev/null);
-KSUB=$(cat $AKHOME/sublevel 2>/dev/null);
 VERMAGIC=$(rh_vermagic);
 if [ "$VERMAGIC" ]; then
-  case "$VERMAGIC" in 6.6.*-android15-*) ROM=hyperos;; *) ROM=aosp;; esac;
+  # stock GKI modules (HyperOS, and AOSP ROMs that keep the stock kernel) or AOSP ROM modules
+  case "$VERMAGIC" in 6.6.*-android15-*) TYPE=hyperos;; *) TYPE=aosp;; esac;
   SUB=$(echo "$VERMAGIC" | sed -n 's/^6\.6\.\([0-9]*\).*/\1/p');
-  ui_print " " "Vendor modules: $VERMAGIC";
+  ui_print " " "Kernel modules: $VERMAGIC";
 elif rh_is_hyperos; then
-  ROM=hyperos;
+  TYPE=hyperos;
+  ui_print " " "Kernel modules: not readable (HyperOS ROM)";
 else
-  ROM=;
+  TYPE=;
+  ui_print " " "Kernel modules: not readable";
 fi;
-case "$ROM" in
-  hyperos) ui_print "ROM: HyperOS";;
-  aosp) ui_print "ROM: AOSP";;
-  *) ui_print "ROM: not detected";;
-esac;
-if [ "$ROM" ] && [ "$ROM" != "$ZIP_ROM" ]; then
-  if [ "$ZIP_ROM" = aosp ]; then
-    abort "This zip is for AOSP ROMs. Use the HyperOS zip. Nothing flashed.";
+
+if [ -d $AKHOME/kernels ]; then
+  # one zip, two kernels: pick the one that matches the ROM's kernel modules
+  [ "$TYPE" ] || abort "Could not read the ROM's kernel modules. Nothing flashed.";
+  KSUB=$(cat $AKHOME/kernels/$TYPE/sublevel 2>/dev/null);
+  if [ "$TYPE" = hyperos ]; then
+    ui_print "Type: stock kernel modules -> HyperOS kernel (6.6.$KSUB)";
   else
-    abort "This zip is for HyperOS. Use the AOSP zip. Nothing flashed.";
+    ui_print "Type: AOSP ROM kernel modules -> AOSP kernel (6.6.$KSUB)";
   fi;
-fi;
-if [ "$SUB" ] && [ "$KSUB" ] && [ "$SUB" -gt "$KSUB" ]; then
-  abort "Vendor modules are 6.6.$SUB, newer than this kernel (6.6.$KSUB). Nothing flashed.";
+  if [ "$SUB" ] && [ "$KSUB" ] && [ "$SUB" -gt "$KSUB" ]; then
+    abort "Kernel modules are 6.6.$SUB, newer than this kernel (6.6.$KSUB). Nothing flashed.";
+  fi;
+  cp -f $AKHOME/kernels/$TYPE/Image $AKHOME/Image || abort "Kernel image missing. Nothing flashed.";
+  rm -rf $AKHOME/kernels;
+else
+  # single-kernel zip: refuse a ROM with the other type of kernel modules
+  ZIP_ROM=$(cat $AKHOME/variant 2>/dev/null);
+  KSUB=$(cat $AKHOME/sublevel 2>/dev/null);
+  if [ "$TYPE" ] && [ "$ZIP_ROM" ] && [ "$TYPE" != "$ZIP_ROM" ]; then
+    if [ "$ZIP_ROM" = aosp ]; then
+      abort "This ROM uses stock kernel modules: flash the HyperOS zip. Nothing flashed.";
+    else
+      abort "This ROM uses AOSP kernel modules: flash the AOSP zip. Nothing flashed.";
+    fi;
+  fi;
+  if [ "$SUB" ] && [ "$KSUB" ] && [ "$SUB" -gt "$KSUB" ]; then
+    abort "Kernel modules are 6.6.$SUB, newer than this kernel (6.6.$KSUB). Nothing flashed.";
+  fi;
 fi;
 ui_print " ";
 
