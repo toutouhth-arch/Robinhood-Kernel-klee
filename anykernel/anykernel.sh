@@ -41,20 +41,36 @@ rh_slot() {
   echo "$s";
 }
 
+rh_ko_vermagic() {
+  local ko;
+  ko=$(ls $1/*.ko 2>/dev/null | head -n1);
+  [ "$ko" ] && grep -a -o -m1 'vermagic=[^ ]*' "$ko" | head -n1 | cut -d= -f2;
+}
+
+# vermagic of the ROM's vendor_dlkm modules (never the recovery's own modules)
 rh_vermagic() {
-  local dir ko dev mnt=/tmp/rh_vendor_dlkm;
-  for dir in /vendor_dlkm/lib/modules /vendor/vendor_dlkm/lib/modules /vendor/lib/modules; do
-    ko=$(ls $dir/*.ko 2>/dev/null | head -n1);
-    [ "$ko" ] && { grep -a -o -m1 'vermagic=[^ ]*' "$ko" | head -n1 | cut -d= -f2; return; };
-  done;
+  local dev real mp v mnt=/tmp/rh_vendor_dlkm;
+  if [ "$BOOTMODE" = true ]; then
+    # booted (Kernel Flasher, root manager): the ROM's vendor_dlkm is mounted
+    for mp in /vendor_dlkm/lib/modules /vendor/vendor_dlkm/lib/modules; do
+      v=$(rh_ko_vermagic $mp);
+      [ "$v" ] && { echo "$v"; return; };
+    done;
+  fi;
+  # recovery / sideload: read the ROM's vendor_dlkm partition itself
   for dev in /dev/block/mapper/vendor_dlkm$(rh_slot) /dev/block/mapper/vendor_dlkm; do
     [ -e "$dev" ] || continue;
-    mkdir -p $mnt;
-    mount -o ro -t erofs $dev $mnt 2>/dev/null || mount -o ro $dev $mnt 2>/dev/null || continue;
-    ko=$(ls $mnt/lib/modules/*.ko 2>/dev/null | head -n1);
-    [ "$ko" ] && grep -a -o -m1 'vermagic=[^ ]*' "$ko" | head -n1 | cut -d= -f2;
-    umount $mnt 2>/dev/null;
-    [ "$ko" ] && return;
+    real=$(readlink -f $dev);
+    mp=$(awk -v a="$dev" -v b="$real" '$1==a || $1==b {print $2; exit}' /proc/mounts);
+    if [ "$mp" ]; then
+      v=$(rh_ko_vermagic $mp/lib/modules);
+    else
+      mkdir -p $mnt;
+      mount -o ro -t erofs $dev $mnt 2>/dev/null || mount -o ro $dev $mnt 2>/dev/null || continue;
+      v=$(rh_ko_vermagic $mnt/lib/modules);
+      umount $mnt 2>/dev/null;
+    fi;
+    [ "$v" ] && { echo "$v"; return; };
   done;
 }
 
