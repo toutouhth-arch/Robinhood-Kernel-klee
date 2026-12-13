@@ -1,32 +1,44 @@
 #!/system/bin/sh
-# Robinhood Performance - keep the CPU near its top speed in games
-# for POCO X8 Pro / Redmi Turbo 5 (klee)
+# Robinhood Performance - CPU profiles for POCO X8 Pro / Redmi Turbo 5 (klee)
 #
-# Raises scaling_min_freq of every CPU cluster to <level>% of its stock
-# maximum, and the uclamp.min of the foreground app to <uclamp>%. The maximum is never changed (no overclock). Stops at high
-# battery temperature and gives everything back when it ends.
+# Profiles:
+#   battery      big CPU clusters capped to <cap>% of their stock maximum,
+#                no boost for the app on screen
+#   balanced     stock values (nothing changed)
+#   performance  every cluster's minimum speed raised to <level>% of its
+#                stock maximum, and uclamp.min of the app on screen = <uclamp>%
+# Modes:
+#   off     stock values
+#   smart   profile picked from what the phone is doing:
+#           game -> performance, reading app -> battery,
+#           anything else -> balanced, screen off -> battery
+#   manual  always <profile>
+# Heat guard: at <max_temp>°C battery temperature performance falls back
+# to balanced (resumes 3°C lower). Stock values come back when a profile ends.
 #
-# Modes: off | auto (only while a listed game is open) | on (always)
-# Usage: perf.sh status | mode <off|auto|on> | set <key> <value> | tick | restore | apps
+# Usage: perf.sh status | mode <off|smart|manual> | profile <battery|balanced|performance>
+#                | set <key> <value> | tick | restore | apps
 
 CPU=${RP_CPU:-/sys/devices/system/cpu/cpufreq}
 BAT=${RP_BAT:-/sys/class/power_supply/battery}
 DIR=${RP_DIR:-/data/adb/robinhood_perf}
-CONF=$DIR/config
-ACTIVE=$DIR/active     # exists while our min freqs are applied
-HOT=$DIR/hot           # exists while the heat guard holds boost off
-CTRL_CONF=/data/adb/robinhood/config   # Robinhood Control game list, if installed
 CG=${RP_CG:-/dev/cpuctl/top-app}       # foreground app cgroup (uclamp)
+CONF=$DIR/config
+APPLIED=$DIR/applied   # profile currently applied (battery|performance); absent = stock
+HOT=$DIR/hot           # exists while the heat guard holds performance off
+SCREEN=$DIR/screen_off # exists while the screen is off (service polls slower)
+REASON=$DIR/reason
+CTRL_CONF=/data/adb/robinhood/config   # Robinhood Control game list, if installed
 
 DEFAULT_GAMES="com.tencent.ig,com.pubg.imobile,com.pubg.krmobile,com.dts.freefireth,com.dts.freefiremax,com.activision.callofduty.shooter,com.garena.game.codm,com.miHoYo.GenshinImpact,com.HoYoverse.hkrpgoversea,com.mobile.legends,com.supercell.brawlstars,com.supercell.clashroyale,com.levelinfinite.sgameGlobal,com.ea.gp.fifamobile,com.roblox.client"
+DEFAULT_READING="com.amazon.kindle,com.google.android.apps.books,com.flyersoft.moonreader,com.flyersoft.moonreaderp,org.readera,org.readera.premium,com.kobobooks.android,com.adobe.reader,com.xodo.pdf.reader,com.wattpad,com.naver.linewebtoon,app.mihon,eu.kanade.tachiyomi,com.microsoft.office.officehubrow"
 
 mkdir -p "$DIR"
 if [ ! -f "$CONF" ]; then
 	g=$(sed -n 's/^games=//p' "$CTRL_CONF" 2>/dev/null | tail -n 1)
 	[ -n "$g" ] || g=$DEFAULT_GAMES
-	printf 'mode=off\nlevel=70\nuclamp=30\nmax_temp=45\ngames=%s\n' "$g" > "$CONF"
+	printf 'mode=off\nprofile=balanced\nlevel=70\nuclamp=30\ncap=70\nmax_temp=45\ngames=%s\nreading=%s\n' "$g" "$DEFAULT_READING" > "$CONF"
 fi
-grep -q '^uclamp=' "$CONF" || echo 'uclamp=30' >> "$CONF"
 
 conf_get() { sed -n "s/^$1=//p" "$CONF" | tail -n 1; }
 conf_set() {
@@ -34,9 +46,17 @@ conf_set() {
 	echo "$1=$2" >> "$CONF.tmp"
 	mv "$CONF.tmp" "$CONF"
 }
+# settings added after v1.1, and the old modes (auto/on)
+for kv in profile=balanced uclamp=30 cap=70 "reading=$DEFAULT_READING"; do
+	grep -q "^${kv%%=*}=" "$CONF" || echo "$kv" >> "$CONF"
+done
+case "$(conf_get mode)" in
+auto) conf_set mode smart ;;
+on)   conf_set mode manual; conf_set profile performance ;;
+esac
+
 num() { case "$1" in ''|*[!0-9]*) echo "";; *) echo "$1";; esac; }
 read_int() { num "$(cat "$1" 2>/dev/null | tr -d ' \n')"; }
-
 policies() { ls -d "$CPU"/policy* 2>/dev/null; }
 
 foreground_pkg() {
@@ -45,20 +65,20 @@ foreground_pkg() {
 		| grep -m 1 -E 'topResumedActivity|mResumedActivity' \
 		| sed -n 's/.* \([a-zA-Z0-9_.]*\)\/.*/\1/p'
 }
-in_games() {
-	case ",$(conf_get games)," in *",$1,"*) return 0;; esac
+in_list() {
+	case ",$(conf_get "$1")," in *",$2,"*) return 0;; esac
 	return 1
 }
 screen_on() {
-	[ -n "$RP_FG" ] && return 0
+	if [ -n "$RP_SCREEN" ]; then [ "$RP_SCREEN" = on ]; return; fi
 	dumpsys power 2>/dev/null | grep -q -E 'mWakefulness=Awake|Display Power: state=ON'
 }
 
-# highest available frequency <= level% of the stock maximum (never rounds up to max)
+# highest available frequency <= pct% of the stock maximum
 target_freq() {
-	p=$1; lvl=$2
+	p=$1; pct=$2
 	max=$(read_int "$p/cpuinfo_max_freq"); [ -n "$max" ] || return 1
-	want=$((max * lvl / 100))
+	want=$((max * pct / 100))
 	best=""
 	for f in $(cat "$p/scaling_available_frequencies" 2>/dev/null); do
 		f=$(num "$f"); [ -n "$f" ] || continue
@@ -69,61 +89,83 @@ target_freq() {
 	echo "$best"
 }
 
-apply_boost() {
-	lvl=$(num "$(conf_get level)"); [ -n "$lvl" ] || lvl=70
-	for p in $(policies); do
-		n=$(basename "$p")
-		# remember the min freq we found, once per boost session
-		[ -f "$DIR/orig_$n" ] || cat "$p/scaling_min_freq" > "$DIR/orig_$n" 2>/dev/null
-		t=$(target_freq "$p" "$lvl") || continue
-		cur=$(read_int "$p/scaling_min_freq")
-		[ "$cur" = "$t" ] || echo "$t" > "$p/scaling_min_freq" 2>/dev/null
-	done
-	# uclamp: the scheduler gives the foreground app at least <uclamp>% of CPU capacity
-	uc=$(num "$(conf_get uclamp)"); [ -n "$uc" ] || uc=30
-	if [ -f "$CG/cpu.uclamp.min" ]; then
-		[ -f "$DIR/orig_uclamp_min" ] || cat "$CG/cpu.uclamp.min" > "$DIR/orig_uclamp_min" 2>/dev/null
-		echo "$uc" > "$CG/cpu.uclamp.min" 2>/dev/null
-		if [ -f "$CG/cpu.uclamp.latency_sensitive" ]; then
-			[ -f "$DIR/orig_uclamp_ls" ] || cat "$CG/cpu.uclamp.latency_sensitive" > "$DIR/orig_uclamp_ls" 2>/dev/null
-			echo 1 > "$CG/cpu.uclamp.latency_sensitive" 2>/dev/null
-		fi
-	fi
-	touch "$ACTIVE"
+# remember a stock value once, then write ours
+save_write() {
+	file=$1; key=$2; val=$3
+	[ -f "$file" ] || return
+	[ -f "$DIR/orig_$key" ] || cat "$file" > "$DIR/orig_$key" 2>/dev/null
+	[ "$(cat "$file" 2>/dev/null)" = "$val" ] || echo "$val" > "$file" 2>/dev/null
 }
 
 restore() {
-	for p in $(policies); do
-		n=$(basename "$p")
-		if [ -f "$DIR/orig_$n" ]; then
-			echo "$(cat "$DIR/orig_$n")" > "$p/scaling_min_freq" 2>/dev/null
-			rm -f "$DIR/orig_$n"
-		fi
+	for f in "$DIR"/orig_*; do
+		[ -f "$f" ] || continue
+		key=${f##*/orig_}
+		case "$key" in
+		min_policy*) t=$CPU/${key#min_}/scaling_min_freq ;;
+		max_policy*) t=$CPU/${key#max_}/scaling_max_freq ;;
+		uclamp_min)  t=$CG/cpu.uclamp.min ;;
+		uclamp_ls)   t=$CG/cpu.uclamp.latency_sensitive ;;
+		*) rm -f "$f"; continue ;;
+		esac
+		echo "$(cat "$f")" > "$t" 2>/dev/null
+		rm -f "$f"
 	done
-	if [ -f "$DIR/orig_uclamp_min" ]; then
-		echo "$(cat "$DIR/orig_uclamp_min")" > "$CG/cpu.uclamp.min" 2>/dev/null
-		rm -f "$DIR/orig_uclamp_min"
-	fi
-	if [ -f "$DIR/orig_uclamp_ls" ]; then
-		echo "$(cat "$DIR/orig_uclamp_ls")" > "$CG/cpu.uclamp.latency_sensitive" 2>/dev/null
-		rm -f "$DIR/orig_uclamp_ls"
-	fi
-	rm -f "$ACTIVE"
+	rm -f "$APPLIED"
+}
+
+apply_performance() {
+	lvl=$(num "$(conf_get level)"); [ -n "$lvl" ] || lvl=70
+	uc=$(num "$(conf_get uclamp)"); [ -n "$uc" ] || uc=30
+	for p in $(policies); do
+		t=$(target_freq "$p" "$lvl") || continue
+		save_write "$p/scaling_min_freq" "min_$(basename "$p")" "$t"
+	done
+	save_write "$CG/cpu.uclamp.min" uclamp_min "$uc"
+	save_write "$CG/cpu.uclamp.latency_sensitive" uclamp_ls 1
+}
+
+apply_battery() {
+	cap=$(num "$(conf_get cap)"); [ -n "$cap" ] || cap=70
+	# little cores keep their full speed: cap only the clusters faster than the slowest one
+	low=""
+	for p in $(policies); do
+		m=$(read_int "$p/cpuinfo_max_freq"); [ -n "$m" ] || continue
+		if [ -z "$low" ] || [ "$m" -lt "$low" ]; then low=$m; fi
+	done
+	for p in $(policies); do
+		m=$(read_int "$p/cpuinfo_max_freq"); [ -n "$m" ] || continue
+		[ "$m" -gt "$low" ] || continue
+		t=$(target_freq "$p" "$cap") || continue
+		save_write "$p/scaling_max_freq" "max_$(basename "$p")" "$t"
+	done
+	save_write "$CG/cpu.uclamp.min" uclamp_min 0
+	save_write "$CG/cpu.uclamp.latency_sensitive" uclamp_ls 0
+}
+
+# switch to a profile; balanced = stock
+apply_profile() {
+	want=$1
+	cur=$(cat "$APPLIED" 2>/dev/null)
+	[ "$cur" = "$want" ] || [ -z "$cur" ] || restore
+	case "$want" in
+	performance) apply_performance; echo performance > "$APPLIED" ;;
+	battery)     apply_battery; echo battery > "$APPLIED" ;;
+	*)           [ -n "$cur" ] && restore ;;
+	esac
 }
 
 update_description() {
 	PROP=${MODDIR:-/data/adb/modules/robinhood_performance}/module.prop
 	[ -f "$PROP" ] || return
-	m=$(conf_get mode)
-	if [ -f "$HOT" ]; then d="🌡️ Too hot: performance paused ($m)"
-	elif [ -f "$ACTIVE" ]; then d="🚀 Performance ON ($m, $(conf_get level)%)"
-	else
-		case "$m" in
-		auto) d="🎮 Performance: auto in games" ;;
-		on)   d="🚀 Performance: on" ;;
-		*)    d="💤 Performance mode: off" ;;
-		esac
-	fi
+	m=$(conf_get mode); a=$(cat "$APPLIED" 2>/dev/null); [ -n "$a" ] || a=balanced
+	case "$a" in battery) e="🔋 Battery";; performance) e="🚀 Performance";; *) e="⚖️ Balanced";; esac
+	case "$m" in
+	smart)  d="🧠 Smart: $e ($(cat "$REASON" 2>/dev/null))" ;;
+	manual) d="✋ Manual: $e" ;;
+	*)      d="💤 Off: stock CPU" ;;
+	esac
+	[ -f "$HOT" ] && d="$d · 🌡️ hot"
 	sed -i "s|^description=.*|description=$d|" "$PROP"
 }
 
@@ -131,67 +173,83 @@ tick() {
 	mode=$(conf_get mode)
 	tmax=$(num "$(conf_get max_temp)"); [ -n "$tmax" ] || tmax=45
 	temp=$(read_int "$BAT/temp")   # tenths of °C
-
-	# heat guard: pause at max_temp, resume 3°C lower
 	if [ -n "$temp" ]; then
 		if [ "$temp" -ge $((tmax * 10)) ]; then touch "$HOT"
 		elif [ -f "$HOT" ] && [ "$temp" -le $(((tmax - 3) * 10)) ]; then rm -f "$HOT"
 		fi
 	fi
 
-	want=0
+	want=balanced; why=""
 	case "$mode" in
-	on) screen_on && want=1 ;;
-	auto)
+	manual)
+		want=$(conf_get profile)
+		case "$want" in battery|performance) ;; *) want=balanced ;; esac
+		why=manual
+		;;
+	smart)
 		if screen_on; then
+			rm -f "$SCREEN"
 			fg=$(foreground_pkg)
-			[ -n "$fg" ] && in_games "$fg" && want=1
+			if [ -n "$fg" ] && in_list games "$fg"; then want=performance; why="game"
+			elif [ -n "$fg" ] && in_list reading "$fg"; then want=battery; why="reading"
+			else want=balanced; why="other"
+			fi
+		else
+			touch "$SCREEN"; want=battery; why="screen off"
 		fi
 		;;
+	*) rm -f "$SCREEN" ;;
 	esac
-	[ -f "$HOT" ] && want=0
-
-	if [ $want = 1 ]; then apply_boost
-	elif [ -f "$ACTIVE" ]; then restore
-	fi
+	if [ "$want" = performance ] && [ -f "$HOT" ]; then want=balanced; why="$why, hot"; fi
+	echo "$why" > "$REASON"
+	apply_profile "$want"
 	update_description
 }
 
 case "$1" in
 status)
 	echo "mode=$(conf_get mode)"
+	echo "profile=$(conf_get profile)"
+	a=$(cat "$APPLIED" 2>/dev/null); echo "applied=${a:-balanced}"
+	echo "reason=$(cat "$REASON" 2>/dev/null)"
 	echo "level=$(conf_get level)"
 	echo "uclamp=$(conf_get uclamp)"
-	echo "uclamp_now=$(cat "$CG/cpu.uclamp.min" 2>/dev/null)"
+	echo "cap=$(conf_get cap)"
 	echo "max_temp=$(conf_get max_temp)"
 	echo "games=$(conf_get games)"
-	echo "active=$([ -f "$ACTIVE" ] && echo 1 || echo 0)"
+	echo "reading=$(conf_get reading)"
+	echo "active=$([ "$a" = performance ] && echo 1 || echo 0)"
 	echo "hot=$([ -f "$HOT" ] && echo 1 || echo 0)"
 	echo "temp=$(read_int "$BAT/temp")"
+	echo "uclamp_now=$(cat "$CG/cpu.uclamp.min" 2>/dev/null)"
 	echo "foreground=$(foreground_pkg)"
 	echo "kernel=$(uname -r)"
 	for p in $(policies); do
 		n=$(basename "$p")
-		echo "cpu_$n=$(read_int "$p/scaling_cur_freq") $(read_int "$p/scaling_min_freq") $(read_int "$p/cpuinfo_max_freq")"
+		echo "cpu_$n=$(read_int "$p/scaling_cur_freq") $(read_int "$p/scaling_min_freq") $(read_int "$p/scaling_max_freq") $(read_int "$p/cpuinfo_max_freq")"
 	done
 	;;
 mode)
-	case "$2" in off|auto|on) ;; *) exit 1 ;; esac
+	case "$2" in off|smart|manual) ;; *) exit 1 ;; esac
 	conf_set mode "$2"; tick ;;
+profile)
+	case "$2" in battery|balanced|performance) ;; *) exit 1 ;; esac
+	conf_set profile "$2"; tick ;;
 set)
 	case "$2" in
 	level) [ -n "$(num "$3")" ] && [ "$3" -ge 30 ] && [ "$3" -le 100 ] || exit 1 ;;
 	uclamp) [ -n "$(num "$3")" ] && [ "$3" -ge 0 ] && [ "$3" -le 80 ] || exit 1 ;;
+	cap) [ -n "$(num "$3")" ] && [ "$3" -ge 40 ] && [ "$3" -le 100 ] || exit 1 ;;
 	max_temp) [ -n "$(num "$3")" ] && [ "$3" -ge 35 ] && [ "$3" -le 50 ] || exit 1 ;;
-	games) case "$3" in *[!a-zA-Z0-9_.,]*) exit 1;; esac ;;
+	games|reading) case "$3" in *[!a-zA-Z0-9_.,]*) exit 1;; esac ;;
 	*) exit 1 ;;
 	esac
 	conf_set "$2" "$3"
-	# new level: apply it right away if boost is on
-	case "$2" in level|uclamp) [ -f "$ACTIVE" ] && restore ;; esac
+	# new values: re-apply the current profile from stock
+	case "$2" in level|uclamp|cap) restore ;; esac
 	tick ;;
 tick)    tick ;;
 restore) restore; update_description ;;
 apps)    pm list packages -3 2>/dev/null | sed 's/^package://' | sort ;;
-*) echo "usage: $0 status|mode <off|auto|on>|set <key> <value>|tick|restore|apps"; exit 1 ;;
+*) echo "usage: $0 status|mode <off|smart|manual>|profile <battery|balanced|performance>|set <key> <value>|tick|restore|apps"; exit 1 ;;
 esac

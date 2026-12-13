@@ -5,7 +5,7 @@ case "$DEV" in
 	klee*) ui_print "- Device: $DEV" ;;
 	*) ui_print "! Made for POCO X8 Pro (klee). This device: $DEV" ;;
 esac
-ui_print "- Mode starts OFF: use the Action button or the WebUI"
+ui_print "- Mode starts OFF: choose Smart or Manual with the Action button or the WebUI"
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/perf.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755

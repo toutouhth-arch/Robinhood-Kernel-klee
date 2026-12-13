@@ -1,19 +1,24 @@
 #!/system/bin/sh
-# KernelSU / Magisk "Action" button: off -> auto -> on -> off
+# KernelSU / Magisk "Action" button: off -> smart -> manual -> off
 MODDIR=${0%/*}
 export MODDIR
 P="sh $MODDIR/perf.sh"
 get() { $P status | sed -n "s/^$1=//p"; }
 case "$(get mode)" in
-off) $P mode auto ;;
-auto) $P mode on ;;
+off) $P mode smart ;;
+smart) $P mode manual ;;
 *) $P mode off ;;
 esac
-case "$(get mode)" in
-auto) echo "🎮 Performance: AUTO (only in your games)" ;;
-on)   echo "🚀 Performance: ON (always, screen on)" ;;
-*)    echo "💤 Performance: OFF" ;;
+case "$(get applied)" in
+battery) prof="🔋 Battery" ;;
+performance) prof="🚀 Performance" ;;
+*) prof="⚖️ Balanced" ;;
 esac
-echo "CPU min speed: $(get level)% of stock max (max is not changed)"
-[ "$(get hot)" = "1" ] && echo "🌡️ Paused: battery above $(get max_temp)°C"
+case "$(get mode)" in
+smart)  echo "🧠 Smart: games = Performance, reading = Battery, screen off = Battery"
+        echo "Now: $prof ($(get reason))" ;;
+manual) echo "✋ Manual: $prof (change it in the WebUI)" ;;
+*)      echo "💤 Off: stock CPU" ;;
+esac
+[ "$(get hot)" = "1" ] && echo "🌡️ Hot: performance paused above $(get max_temp)°C"
 echo "More options: open the module's WebUI in KernelSU"

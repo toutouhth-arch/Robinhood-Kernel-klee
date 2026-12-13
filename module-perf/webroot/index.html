@@ -51,11 +51,17 @@
   .seg button { margin: 0; background: #121916; color: var(--text); border: 1px solid var(--line); }
   .seg button.sel { background: var(--accent); color: #062312; border-color: var(--accent); }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  .hide { display: none; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+  .tabs button { margin: 0; background: #121916; color: var(--text); border: 1px solid var(--line); }
+  .tabs button.sel { background: var(--accent); color: #062312; border-color: var(--accent); }
+  .rule { display: flex; justify-content: space-between; padding: 6px 0; font-size: 13px; color: var(--muted); }
+  .rule b { color: var(--text); font-weight: 600; }
 </style>
 </head>
 <body>
   <h1>Robinhood Performance</h1>
-  <div class="sub" id="kernel">Performance mode · POCO X8 Pro (klee)</div>
+  <div class="sub" id="kernel">CPU profiles · POCO X8 Pro (klee)</div>
 
   <div class="card">
     <div class="state">
@@ -72,9 +78,27 @@
     <b>Mode</b>
     <div class="seg">
       <button id="m_off">Off</button>
-      <button id="m_auto">Auto (games)</button>
-      <button id="m_on">On</button>
+      <button id="m_smart">🧠 Smart</button>
+      <button id="m_manual">✋ Manual</button>
     </div>
+    <div id="smartInfo" class="hide">
+      <div class="rule"><span>🎮 Game</span><b>🚀 Performance</b></div>
+      <div class="rule"><span>📖 Reading app</span><b>🔋 Battery</b></div>
+      <div class="rule"><span>🌐 Browsing, social, other apps</span><b>⚖️ Balanced</b></div>
+      <div class="rule"><span>📴 Screen off</span><b>🔋 Battery</b></div>
+    </div>
+    <div id="manualInfo" class="hide">
+      <p class="note">Profile</p>
+      <div class="seg">
+        <button id="p_battery">🔋 Battery</button>
+        <button id="p_balanced">⚖️ Balanced</button>
+        <button id="p_performance">🚀 Perf</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <b>🚀 Performance profile</b>
     <div class="row">
       <div><b>CPU minimum speed</b><p><span class="val" id="levelVal">70</span>% of the stock maximum. The maximum is not changed.</p></div>
     </div>
@@ -84,17 +108,29 @@
     </div>
     <input type="range" id="uclamp" min="0" max="80" step="5" value="30">
     <div class="row">
-      <div><b>Heat guard</b><p>Pause at <span class="val" id="tempVal">45</span>°C battery temperature</p></div>
+      <div><b>Heat guard</b><p>Back to Balanced at <span class="val" id="tempVal">45</span>°C battery temperature</p></div>
     </div>
     <input type="range" id="max_temp" min="35" max="50" step="1" value="45">
   </div>
 
   <div class="card">
-    <b>Games</b>
-    <p class="note">Apps that turn on performance in Auto mode.</p>
+    <b>🔋 Battery profile</b>
+    <div class="row">
+      <div><b>Big cores maximum speed</b><p><span class="val" id="capVal">70</span>% of the stock maximum. Small cores keep full speed.</p></div>
+    </div>
+    <input type="range" id="cap" min="40" max="100" step="5" value="70">
+  </div>
+
+  <div class="card">
+    <b>Apps</b>
+    <p class="note">Smart mode uses these lists.</p>
+    <div class="tabs">
+      <button id="t_games" class="sel">🎮 Games</button>
+      <button id="t_reading">📖 Reading</button>
+    </div>
     <input type="search" id="filter" placeholder="Search apps…">
     <div class="apps" id="apps"><div class="note">Loading apps…</div></div>
-    <button id="saveGames">Save games</button>
+    <button id="saveList">Save games</button>
   </div>
 
   <p class="note">Higher speed means more heat and battery use. Everything goes back to stock when the mode is off.</p>
@@ -102,7 +138,9 @@
 
 <script>
 const RP = "sh /data/adb/modules/robinhood_performance/perf.sh";
-let cbId = 0, games = new Set(), allApps = [];
+let cbId = 0, allApps = [], tab = "games", loaded = false;
+const lists = { games: new Set(), reading: new Set() };
+const NAMES = { battery: "🔋 Battery", balanced: "⚖️ Balanced", performance: "🚀 Performance" };
 
 function exec(cmd) {
   return new Promise((resolve) => {
@@ -118,7 +156,12 @@ function parse(out) {
   return o;
 }
 function $(id) { return document.getElementById(id); }
-function mhz(v) { const n = parseInt(v); return isNaN(n) ? "–" : (n / 1000000).toFixed(2) + " GHz"; }
+function ghz(v) { const n = parseInt(v); return isNaN(n) ? "–" : (n / 1000000).toFixed(2); }
+
+function slider(id, s, def) {
+  if (document.activeElement !== $(id)) $(id).value = s[id] || def;
+  $(id === "max_temp" ? "tempVal" : id + "Val").textContent = $(id).value;
+}
 
 async function refresh() {
   const r = await exec(RP + " status");
@@ -126,64 +169,87 @@ async function refresh() {
   $("err").textContent = "";
   const s = parse(r.out);
   $("kernel").textContent = "Kernel " + (s.kernel || "");
-  ["off", "auto", "on"].forEach((m) => $("m_" + m).classList.toggle("sel", s.mode === m));
-  if (document.activeElement !== $("level")) $("level").value = s.level || 70;
-  if (document.activeElement !== $("max_temp")) $("max_temp").value = s.max_temp || 45;
-  if (document.activeElement !== $("uclamp")) $("uclamp").value = s.uclamp || 30;
-  $("levelVal").textContent = $("level").value; $("tempVal").textContent = $("max_temp").value;
-  $("uclampVal").textContent = $("uclamp").value;
+  ["off", "smart", "manual"].forEach((m) => $("m_" + m).classList.toggle("sel", s.mode === m));
+  ["battery", "balanced", "performance"].forEach((p) => $("p_" + p).classList.toggle("sel", s.profile === p));
+  $("smartInfo").classList.toggle("hide", s.mode !== "smart");
+  $("manualInfo").classList.toggle("hide", s.mode !== "manual");
+  slider("level", s, 70); slider("uclamp", s, 30); slider("cap", s, 70); slider("max_temp", s, 45);
 
   const dot = $("dot"); dot.className = "dot";
+  const name = NAMES[s.applied] || NAMES.balanced;
+  if (s.mode === "off") $("stateText").textContent = "Off · stock CPU";
+  else {
+    $("stateText").textContent = (s.mode === "smart" ? "🧠 Smart · " : "✋ Manual · ") + name;
+    if (s.applied === "performance") dot.classList.add("on");
+  }
+  if (s.hot === "1") dot.classList.add("warn");
   const t = s.temp ? (parseInt(s.temp) / 10).toFixed(1) + "°C" : "";
-  if (s.hot === "1") { dot.classList.add("warn"); $("stateText").textContent = "Paused: too hot"; }
-  else if (s.active === "1") { dot.classList.add("on"); $("stateText").textContent = "Performance ON"; }
-  else $("stateText").textContent = s.mode === "off" ? "Performance off" : "Waiting (" + s.mode + ")";
-  $("stateNote").textContent = "Battery " + t + (s.foreground ? " · " + s.foreground : "");
+  const why = s.mode === "smart" && s.reason ? s.reason + " · " : "";
+  $("stateNote").textContent = why + "Battery " + t + (s.hot === "1" ? " (hot)" : "") + (s.foreground ? " · " + s.foreground : "");
 
   const box = $("cpus"); box.innerHTML = "";
   Object.keys(s).filter((k) => k.startsWith("cpu_policy")).forEach((k, i) => {
     const [cur, min, max] = s[k].split(" ");
     const d = document.createElement("div"); d.className = "stat";
-    d.innerHTML = "<b>" + mhz(cur) + "</b><span>Cluster " + (i + 1) + " · min " + mhz(min) + "</span>";
+    d.innerHTML = "<b>" + ghz(cur) + " GHz</b><span>Cluster " + (i + 1) + " · " + ghz(min) + "–" + ghz(max) + "</span>";
     box.appendChild(d);
   });
-  if (!games.size && s.games) games = new Set(s.games.split(",").filter(Boolean));
+  if (!loaded) {
+    lists.games = new Set((s.games || "").split(",").filter(Boolean));
+    lists.reading = new Set((s.reading || "").split(",").filter(Boolean));
+    loaded = true;
+  }
 }
 
-["off", "auto", "on"].forEach((m) => $("m_" + m).addEventListener("click", async () => { await exec(RP + " mode " + m); refresh(); }));
-$("level").addEventListener("input", (e) => $("levelVal").textContent = e.target.value);
-$("level").addEventListener("change", async (e) => { await exec(RP + " set level " + e.target.value); refresh(); });
-$("uclamp").addEventListener("input", (e) => $("uclampVal").textContent = e.target.value);
-$("uclamp").addEventListener("change", async (e) => { await exec(RP + " set uclamp " + e.target.value); refresh(); });
-$("max_temp").addEventListener("input", (e) => $("tempVal").textContent = e.target.value);
-$("max_temp").addEventListener("change", async (e) => { await exec(RP + " set max_temp " + e.target.value); refresh(); });
+["off", "smart", "manual"].forEach((m) => $("m_" + m).addEventListener("click", async () => { await exec(RP + " mode " + m); refresh(); }));
+["battery", "balanced", "performance"].forEach((p) => $("p_" + p).addEventListener("click", async () => { await exec(RP + " profile " + p); refresh(); }));
+["level", "uclamp", "cap", "max_temp"].forEach((id) => {
+  const out = id === "max_temp" ? "tempVal" : id + "Val";
+  $(id).addEventListener("input", (e) => $(out).textContent = e.target.value);
+  $(id).addEventListener("change", async (e) => { await exec(RP + " set " + id + " " + e.target.value); refresh(); });
+});
 
 function renderApps() {
+  const set = lists[tab];
   const q = $("filter").value.trim().toLowerCase();
   const list = allApps.filter((p) => !q || p.toLowerCase().includes(q));
-  list.sort((a, b) => (games.has(b) - games.has(a)) || a.localeCompare(b));
+  list.sort((a, b) => (set.has(b) - set.has(a)) || a.localeCompare(b));
   $("apps").innerHTML = "";
   if (!list.length) { $("apps").innerHTML = '<div class="note">No apps</div>'; return; }
   list.forEach((p) => {
     const row = document.createElement("label"); row.className = "app";
-    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = games.has(p);
-    cb.addEventListener("change", () => { cb.checked ? games.add(p) : games.delete(p); });
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = set.has(p);
+    cb.addEventListener("change", () => {
+      if (cb.checked) { set.add(p); lists[tab === "games" ? "reading" : "games"].delete(p); } else set.delete(p);
+    });
     row.appendChild(cb); row.appendChild(document.createTextNode(p));
     $("apps").appendChild(row);
   });
 }
+function setTab(t) {
+  tab = t;
+  $("t_games").classList.toggle("sel", t === "games");
+  $("t_reading").classList.toggle("sel", t === "reading");
+  $("saveList").textContent = t === "games" ? "Save games" : "Save reading apps";
+  renderApps();
+}
+$("t_games").addEventListener("click", () => setTab("games"));
+$("t_reading").addEventListener("click", () => setTab("reading"));
 $("filter").addEventListener("input", renderApps);
-$("saveGames").addEventListener("click", async () => {
-  const v = [...games].filter((p) => /^[a-zA-Z0-9_.]+$/.test(p)).join(",");
-  await exec(`${RP} set games ${v || ","}`);
-  $("saveGames").textContent = "Saved ✓"; setTimeout(() => $("saveGames").textContent = "Save games", 1500);
+$("saveList").addEventListener("click", async () => {
+  for (const k of ["games", "reading"]) {
+    const v = [...lists[k]].filter((p) => /^[a-zA-Z0-9_.]+$/.test(p)).join(",");
+    await exec(`${RP} set ${k} ${v || ","}`);
+  }
+  const label = $("saveList").textContent;
+  $("saveList").textContent = "Saved ✓"; setTimeout(() => $("saveList").textContent = label, 1500);
 });
 
 (async () => {
   await refresh();
   const r = await exec(RP + " apps");
   allApps = r.out.split("\n").map((s) => s.trim()).filter(Boolean);
-  games.forEach((g) => { if (!allApps.includes(g)) allApps.push(g); });
+  [...lists.games, ...lists.reading].forEach((g) => { if (!allApps.includes(g)) allApps.push(g); });
   renderApps();
   setInterval(refresh, 3000);
 })();
