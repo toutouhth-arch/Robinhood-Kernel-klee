@@ -7,13 +7,15 @@ By **@dv_Achraf** (Telegram).
 | | |
 |---|---|
 | Version | **v1.0** |
-| Linux | **6.6.118** |
+| Linux | **6.6.118** (HyperOS) / **6.6.162** (AOSP) |
 | Root | KernelSU-Next |
-| Made for | HyperOS 4 |
+| ROMs | HyperOS and AOSP (one zip for each) |
 
 ## Features
 
-- Based on the stock HyperOS kernel (6.6.118)
+- HyperOS zip: based on the stock HyperOS kernel (6.6.118)
+- AOSP zip: for AOSP ROMs (6.6.162)
+- The zip checks the ROM before flashing
 - ColorOS ports support
 - Power profile: less heat, better battery
 - Baseband-guard: protects critical partitions from root apps
@@ -21,7 +23,7 @@ By **@dv_Achraf** (Telegram).
 - Robinhood Control module: bypass charging (manual, in games, or charge limit)
 - Robinhood Performance module: performance mode with foreground boost (uclamp) and heat guard
 - Flash with Kernel Flasher, recovery or fastboot
-- Kernel name: `6.6.118-Robinhood-v1.0`
+- Kernel name: `6.6.x-Robinhood-v1.0`
 
 ## Download
 
@@ -30,8 +32,8 @@ See **Releases**.
 ## Flash
 
 1. Bootloader unlocked. **Keep your stock `boot.img`** (same ROM version) on a PC.
-2. Flash the zip with **Kernel Flasher** or a custom recovery,
-   or the boot image with `fastboot flash boot boot-Robinhood-v1.0-klee.img`.
+2. Flash the zip for your ROM (`-hyperos` or `-aosp`) with **Kernel Flasher** or a custom recovery,
+   or on HyperOS the boot image with `fastboot flash boot boot-Robinhood-v1.0-klee-hyperos.img`.
 3. If it does not boot: `fastboot flash boot boot.img` (stock).
 
 Only for klee.

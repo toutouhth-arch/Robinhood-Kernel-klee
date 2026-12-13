@@ -31,6 +31,71 @@ PATCH_VBMETA_FLAG=auto;
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
 . tools/ak3-core.sh;
 
+### ROM check: this zip is for one ROM type (HyperOS or AOSP)
+# The ROM's vendor modules decide: HyperOS ships stock GKI modules
+# (vermagic 6.6.x-android15-...), AOSP ROMs ship their own build.
+rh_slot() {
+  local s;
+  s=$(getprop ro.boot.slot_suffix 2>/dev/null);
+  [ "$s" ] || s=$(sed -n 's/.*androidboot.slot_suffix=\([^ ]*\).*/\1/p' /proc/cmdline 2>/dev/null);
+  echo "$s";
+}
+
+rh_vermagic() {
+  local dir ko dev mnt=/tmp/rh_vendor_dlkm;
+  for dir in /vendor_dlkm/lib/modules /vendor/vendor_dlkm/lib/modules /vendor/lib/modules; do
+    ko=$(ls $dir/*.ko 2>/dev/null | head -n1);
+    [ "$ko" ] && { grep -a -o -m1 'vermagic=[^ ]*' "$ko" | head -n1 | cut -d= -f2; return; };
+  done;
+  for dev in /dev/block/mapper/vendor_dlkm$(rh_slot) /dev/block/mapper/vendor_dlkm; do
+    [ -e "$dev" ] || continue;
+    mkdir -p $mnt;
+    mount -o ro -t erofs $dev $mnt 2>/dev/null || mount -o ro $dev $mnt 2>/dev/null || continue;
+    ko=$(ls $mnt/lib/modules/*.ko 2>/dev/null | head -n1);
+    [ "$ko" ] && grep -a -o -m1 'vermagic=[^ ]*' "$ko" | head -n1 | cut -d= -f2;
+    umount $mnt 2>/dev/null;
+    [ "$ko" ] && return;
+  done;
+}
+
+rh_is_hyperos() {
+  local f;
+  [ "$(getprop ro.mi.os.version.name 2>/dev/null)" ] && return 0;
+  for f in /system/build.prop /system/system/build.prop /system_root/system/build.prop /product/etc/build.prop; do
+    [ -f $f ] && grep -q -E '^ro\.(mi\.os\.version|miui\.ui\.version)' $f && return 0;
+  done;
+  return 1;
+}
+
+ZIP_ROM=$(cat $AKHOME/variant 2>/dev/null);
+KSUB=$(cat $AKHOME/sublevel 2>/dev/null);
+VERMAGIC=$(rh_vermagic);
+if [ "$VERMAGIC" ]; then
+  case "$VERMAGIC" in 6.6.*-android15-*) ROM=hyperos;; *) ROM=aosp;; esac;
+  SUB=$(echo "$VERMAGIC" | sed -n 's/^6\.6\.\([0-9]*\).*/\1/p');
+  ui_print " " "Vendor modules: $VERMAGIC";
+elif rh_is_hyperos; then
+  ROM=hyperos;
+else
+  ROM=;
+fi;
+case "$ROM" in
+  hyperos) ui_print "ROM: HyperOS";;
+  aosp) ui_print "ROM: AOSP";;
+  *) ui_print "ROM: not detected";;
+esac;
+if [ "$ROM" ] && [ "$ROM" != "$ZIP_ROM" ]; then
+  if [ "$ZIP_ROM" = aosp ]; then
+    abort "This zip is for AOSP ROMs. Use the HyperOS zip. Nothing flashed.";
+  else
+    abort "This zip is for HyperOS. Use the AOSP zip. Nothing flashed.";
+  fi;
+fi;
+if [ "$SUB" ] && [ "$KSUB" ] && [ "$SUB" -gt "$KSUB" ]; then
+  abort "Vendor modules are 6.6.$SUB, newer than this kernel (6.6.$KSUB). Nothing flashed.";
+fi;
+ui_print " ";
+
 # boot install: replace only the kernel Image, keep ramdisk and vendor modules
 split_boot;
 flash_boot;

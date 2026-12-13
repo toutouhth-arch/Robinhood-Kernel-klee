@@ -3,6 +3,12 @@ name: Build Robinhood Kernel (klee)
 on:
   workflow_dispatch:
     inputs:
+      variant:
+        description: "ROM: hyperos (6.6.118, stock modules) or aosp (6.6.162, AOSP ROM modules)"
+        required: true
+        default: hyperos
+        type: choice
+        options: [hyperos, aosp]
       kernel_name:
         description: "Name suffix shown in uname / About phone"
         required: true
@@ -37,9 +43,9 @@ on:
         default: true
         type: boolean
       gki_ref:
-        description: "GKI commit for common (default 6.6.118, same as stock HyperOS 4). Empty = latest android15-6.6-lts"
+        description: "GKI commit for common, or sublevel:N. Empty = default for the ROM (hyperos 6.6.118 stock commit, aosp 6.6.162)"
         required: false
-        default: "c4127a25dcf3c8923daffa62632816f6acf0e135"
+        default: ""
         type: string
       release_tag:
         description: "Publish a GitHub Release with this tag (e.g. v1.0). Empty = no release"
@@ -47,7 +53,7 @@ on:
         default: ""
         type: string
       stock_modules_repo:
-        description: "Optional: git repo with stock klee modules (*.ko) for the KMI check. Empty = skip"
+        description: "Git repo [branch] with klee modules (*.ko) for the KMI check. Empty = AOSP ROM modules for aosp, skip for hyperos"
         required: false
         default: ""
         type: string
@@ -107,11 +113,26 @@ jobs:
           repo sync -c -j$(nproc) --no-tags --no-clone-bundle --optimized-fetch
           cd common
           REF="${{ inputs.gki_ref }}"
+          if [ -z "$REF" ]; then
+            if [ "${{ inputs.variant }}" = aosp ]; then REF=sublevel:162
+            else REF=c4127a25dcf3c8923daffa62632816f6acf0e135; fi
+          fi
+          URL=https://android.googlesource.com/kernel/common
+          case "$REF" in sublevel:*)
+            # Newest commit of android15-6.6 (or -lts) that is still 6.6.N
+            N=${REF#sublevel:}; REF=
+            for B in android15-6.6 android15-6.6-lts; do
+              git fetch -q --shallow-since=2026-01-01 "$URL" refs/heads/$B || continue
+              REF=$(python3 "$GITHUB_WORKSPACE/robinhood/scripts/find_sublevel.py" FETCH_HEAD "$N") && break
+              REF=
+            done
+            [ -n "$REF" ] || { echo "No android15-6.6 commit with SUBLEVEL $N"; exit 1; }
+            echo "6.6.$N commit: $REF";;
+          esac
           if [ -n "$REF" ]; then
             # Build on the same GKI commit as the stock kernel, so MediaTek/Xiaomi
             # vendor modules see the same kernel internals they were built against.
-            URL=https://android.googlesource.com/kernel/common
-            if ! git fetch --depth=1 "$URL" "$REF"; then
+            if ! git cat-file -e "$REF^{commit}" 2>/dev/null && ! git fetch --depth=1 "$URL" "$REF"; then
               git fetch --shallow-since=2026-05-01 "$URL" refs/heads/android15-6.6
             fi
             git checkout -q "$REF" 2>/dev/null || git checkout -q FETCH_HEAD
@@ -169,6 +190,10 @@ jobs:
           [ "${{ inputs.power_profile }}" = "true" ] && POWER=y
           bash robinhood/scripts/apply.sh "$GITHUB_WORKSPACE/robinhood" ~/kernel/common \
             '${{ inputs.kernel_name }}' "$OPLUS" '${{ inputs.oplus_project }}' "$POWER"
+          if [ "${{ inputs.variant }}" = aosp ]; then
+            # AOSP ROM modules are built with user namespaces (from_kuid/make_kuid exports)
+            echo "CONFIG_USER_NS=y" >> ~/kernel/common/arch/arm64/configs/gki_defconfig
+          fi
           # Kleaf can add "-maybe-dirty" to the version: remove it
           sed -i 's/-maybe-dirty//g' ~/kernel/build/kernel/kleaf/impl/stamp.bzl 2>/dev/null || true
           cd ~/kernel/common && git add -A && git commit -qm "Robinhood Kernel" || true
@@ -177,7 +202,10 @@ jobs:
         if: ${{ inputs.image_run_id == '' }}
         run: |
           cd ~/kernel
-          tools/bazel run --config=fast --config=stamp --lto=thin \
+          # AOSP ROM modules are built against an untrimmed kernel: keep every export
+          TRIM=
+          [ "${{ inputs.variant }}" = aosp ] && TRIM=--notrim
+          tools/bazel run --config=fast --config=stamp --lto=thin $TRIM \
             //common:kernel_aarch64_dist -- --destdir=$HOME/kernel/dist
           ls -la dist | head -50
           echo "=== Kernel version ==="
@@ -205,10 +233,13 @@ jobs:
 
       - name: KMI check vs stock klee modules
         id: kmi
-        if: ${{ inputs.image_run_id == '' && inputs.stock_modules_repo != '' }}
+        if: ${{ inputs.image_run_id == '' && (inputs.stock_modules_repo != '' || inputs.variant == 'aosp') }}
         continue-on-error: true
         run: |
-          git clone -q --depth=1 "${{ inputs.stock_modules_repo }}" ~/stock
+          SRC="${{ inputs.stock_modules_repo }}"
+          [ -n "$SRC" ] || SRC="https://github.com/xiaomi-klee-devs/android_device_xiaomi_klee-kernel lineage-24.0"
+          set -- $SRC
+          git clone -q --depth=1 ${2:+-b "$2"} "$1" ~/stock
           echo "Stock modules: $(strings $(find ~/stock -name '*.ko' | head -1) | grep -m1 '^vermagic=')"
           SYMVERS=$(find -L ~/kernel/dist ~/kernel/bazel-bin/common/kernel_aarch64 -maxdepth 1 -name 'vmlinux.symvers' 2>/dev/null | head -1)
           [ -n "$SYMVERS" ] || SYMVERS=$(find ~/kernel/out -name 'vmlinux.symvers' -path '*kernel_aarch64*' 2>/dev/null | grep -v -E 'kasan|kcsan|16k' | head -1)
@@ -275,26 +306,32 @@ jobs:
             file ak3/tools/$t | grep -q 'ARM aarch64' || { echo "ERROR: $t is not arm64"; exit 1; }
           done
           cp kernel/dist/Image ak3/Image
-          ZIP="Robinhood${NAME#-Robinhood}-klee-${{ inputs.root }}-$(date +%Y%m%d).zip"
+          # ROM check at flash time: this zip is only for its ROM type
+          echo "${{ inputs.variant }}" > ak3/variant
+          strings kernel/dist/Image | sed -n 's/^Linux version 6\.6\.\([0-9]*\).*/\1/p' | head -1 > ak3/sublevel
+          test -s ak3/sublevel
+          ZIP="Robinhood${NAME#-Robinhood}-klee-${{ inputs.variant }}-${{ inputs.root }}-$(date +%Y%m%d).zip"
           (cd ak3 && zip -r9 "../$ZIP" . -x '*.placeholder')
           mkdir -p ~/upload && mv "$ZIP" ~/upload/
           cp kernel/dist/Image ~/upload/
 
-          # Flashable boot.img (fastboot), same layout as stock klee boot.img
+          # Flashable boot.img (fastboot), same layout as stock klee boot.img (HyperOS only)
+          if [ "${{ inputs.variant }}" = hyperos ]; then
           curl -fsSL "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT" | base64 -d > avbtool.py
           python3 -c "import ast,sys; ast.parse(open('avbtool.py').read())"
           lz4 -l -12 -f kernel/dist/Image Image.lz4
-          BOOT="boot-Robinhood${NAME#-Robinhood}-klee.img"
+          BOOT="boot-Robinhood${NAME#-Robinhood}-klee-hyperos.img"
           python3 "$GITHUB_WORKSPACE/robinhood/scripts/mkboot.py" Image.lz4 \
             "$GITHUB_WORKSPACE/robinhood/scripts/klee-boot.props" avbtool.py "$BOOT"
           python3 avbtool.py info_image --image "$BOOT" | head -20
           mv "$BOOT" ~/upload/
+          fi
           (cd ~/upload && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: Robinhood-klee-${{ github.run_number }}
+          name: Robinhood-klee-${{ inputs.variant }}-${{ github.run_number }}
           path: ~/upload/*
 
       - name: Publish GitHub Release
@@ -306,6 +343,6 @@ jobs:
           cd "$GITHUB_WORKSPACE/robinhood"
           NOTES="release-notes/$TAG.md"
           [ -f "$NOTES" ] || { echo "Missing $NOTES"; exit 1; }
-          gh release create "$TAG" ~/upload/*.zip ~/upload/*.img ~/upload/SHA256SUMS.txt $(ls ~/upload/KMI_CHECK.txt 2>/dev/null) \
+          gh release create "$TAG" ~/upload/*.zip $(ls ~/upload/*.img 2>/dev/null) ~/upload/SHA256SUMS.txt $(ls ~/upload/KMI_CHECK.txt 2>/dev/null) \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Robinhood Kernel $TAG for POCO X8 Pro (klee)" --notes-file "$NOTES"
+            --title "Robinhood Kernel $TAG for POCO X8 Pro (klee, ${{ inputs.variant }})" --notes-file "$NOTES"
