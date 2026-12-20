@@ -3,6 +3,11 @@ name: Build Robinhood Kernel (klee)
 on:
   workflow_dispatch:
     inputs:
+      clang:
+        description: "Clang prebuilt (r536225 = clang 19, r510928 = clang 18 like stock)"
+        required: true
+        default: r536225
+        type: string
       variant:
         description: "ROM: hyperos (6.6.118, stock modules) or aosp (6.6.162, AOSP ROM modules)"
         required: true
@@ -12,7 +17,7 @@ on:
       kernel_name:
         description: "Name suffix shown in uname / About phone"
         required: true
-        default: "-Robinhood-v1.0"
+        default: "-Robinhood-v1.9"
         type: string
       root:
         description: "Root solution"
@@ -140,6 +145,20 @@ jobs:
           fi
           git log -1 --oneline
           grep -m3 -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' Makefile
+
+          # Toolchain
+          CL="${{ inputs.clang }}"
+          echo "Clang prebuilts: $(ls -d ../prebuilts/clang/host/linux-x86/clang-r* | xargs -n1 basename | tr '\n' ' ')"
+          echo "Stock: $(grep '^CLANG_VERSION' build.config.constants)"
+          if [ ! -x "../prebuilts/clang/host/linux-x86/clang-$CL/bin/clang" ]; then
+            echo "clang-$CL not in the manifest, fetching it"
+            RMT=$(git -C ../prebuilts/clang/host/linux-x86 remote | head -1)
+            git -C ../prebuilts/clang/host/linux-x86 fetch -q --depth=1 "$RMT" main-kernel
+            git -C ../prebuilts/clang/host/linux-x86 checkout -q FETCH_HEAD -- "clang-$CL"
+          fi
+          "../prebuilts/clang/host/linux-x86/clang-$CL/bin/clang" --version | head -1
+          sed -i "s/^CLANG_VERSION=.*/CLANG_VERSION=$CL/" build.config.constants
+          grep '^CLANG_VERSION' build.config.constants
           df -h ~
 
       - name: Add KernelSU-Next
