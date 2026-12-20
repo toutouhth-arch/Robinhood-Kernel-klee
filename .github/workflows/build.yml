@@ -163,6 +163,19 @@ jobs:
               fi
             done
             [ -n "$FOUND" ] || { echo "clang-$CL not found in any branch"; exit 1; }
+            # Its Bazel files are for a newer build system: use the ones of the
+            # stock toolchain, pointed at the new clang
+            OLD=$(sed -n 's/^CLANG_VERSION=//p' build.config.constants)
+            OLDV=$(ls $P/clang-$OLD/lib/clang | head -1); NEWV=$(ls $P/clang-$CL/lib/clang | head -1)
+            for f in $(cd $P/clang-$OLD && find . -name 'BUILD*' -o -name '*.bzl'); do
+              mkdir -p "$P/clang-$CL/$(dirname $f)"
+              sed -e "s/clang-$OLD/clang-$CL/g" -e "s/$OLD/$CL/g" -e "s#lib/clang/$OLDV#lib/clang/$NEWV#g" \
+                "$P/clang-$OLD/$f" > "$P/clang-$CL/$f"
+            done
+            find $P/clang-$CL -maxdepth 3 \( -name 'BUILD*' -o -name '*.bzl' \) | while read f; do
+              [ -f "$P/clang-$OLD/${f#$P/clang-$CL/}" ] || { echo "drop $f"; rm -f "$f"; }
+            done
+            echo "Bazel files from clang-$OLD (lib/clang/$OLDV -> $NEWV)"
           fi
           "../prebuilts/clang/host/linux-x86/clang-$CL/bin/clang" --version | head -1
           sed -i "s/^CLANG_VERSION=.*/CLANG_VERSION=$CL/" build.config.constants
