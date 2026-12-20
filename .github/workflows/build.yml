@@ -152,9 +152,17 @@ jobs:
           echo "Stock: $(grep '^CLANG_VERSION' build.config.constants)"
           if [ ! -x "../prebuilts/clang/host/linux-x86/clang-$CL/bin/clang" ]; then
             echo "clang-$CL not in the manifest, fetching it"
-            RMT=$(git -C ../prebuilts/clang/host/linux-x86 remote | head -1)
-            git -C ../prebuilts/clang/host/linux-x86 fetch -q --depth=1 "$RMT" main-kernel
-            git -C ../prebuilts/clang/host/linux-x86 checkout -q FETCH_HEAD -- "clang-$CL"
+            P=../prebuilts/clang/host/linux-x86
+            RMT=$(git -C $P remote | head -1)
+            FOUND=
+            for BR in $(git -C $P ls-remote --heads "$RMT" | sed 's#.*refs/heads/##' | grep -E '^(main|main-kernel.*|llvm-r.*|android.*kernel.*)$' | sort -r); do
+              git -C $P fetch -q --depth=1 --filter=blob:none "$RMT" "refs/heads/$BR" 2>/dev/null || continue
+              if git -C $P ls-tree -d FETCH_HEAD "clang-$CL" | grep -q .; then
+                echo "clang-$CL found in branch $BR"
+                git -C $P checkout -q FETCH_HEAD -- "clang-$CL" && FOUND=1 && break
+              fi
+            done
+            [ -n "$FOUND" ] || { echo "clang-$CL not found in any branch"; exit 1; }
           fi
           "../prebuilts/clang/host/linux-x86/clang-$CL/bin/clang" --version | head -1
           sed -i "s/^CLANG_VERSION=.*/CLANG_VERSION=$CL/" build.config.constants
