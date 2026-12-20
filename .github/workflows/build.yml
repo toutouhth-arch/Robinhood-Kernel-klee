@@ -155,7 +155,7 @@ jobs:
             P=../prebuilts/clang/host/linux-x86
             RMT=$(git -C $P remote | head -1)
             FOUND=
-            for BR in $(git -C $P ls-remote --heads "$RMT" | sed 's#.*refs/heads/##' | grep -E '^(main|main-kernel.*|llvm-r.*|android.*kernel.*)$' | sort -r); do
+            for BR in main-kernel-2025 $(git -C $P ls-remote --heads "$RMT" | sed 's#.*refs/heads/##' | grep -E '^(main|main-kernel.*|llvm-r.*|android.*kernel.*)$' | sort -r); do
               git -C $P fetch -q --depth=1 --filter=blob:none "$RMT" "refs/heads/$BR" 2>/dev/null || continue
               if git -C $P ls-tree -d FETCH_HEAD "clang-$CL" | grep -q .; then
                 echo "clang-$CL found in branch $BR"
