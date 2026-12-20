@@ -17,6 +17,8 @@ else
 fi
 [ "$(get auto_game)" = "1" ] && echo "🎮 Auto (games): ON"
 [ "$(get auto_limit)" = "1" ] && echo "🔒 Auto (charge limit $(get limit)%): ON"
+[ "$(get night)" = "1" ] && echo "🌙 Night charging: ON ($(get night_limit)%, full before $( [ -n "$(get next_alarm)" ] && get next_alarm || get full_by))"
+[ "$(get heat_guard)" = "1" ] && echo "🌡️ Heat guard: ON ($(get heat_max)°C)"
 [ "$(get applied)" = "1" ] && echo "Now: bypass active ($(get reason))" || echo "Now: charging normally"
 echo "Battery: $(get capacity)%  Temp: $(( $(get temp) / 10 ))°C"
 echo "More options: open the module's WebUI in KernelSU"

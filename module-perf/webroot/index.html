@@ -41,6 +41,11 @@
   .apps { max-height: 320px; overflow: auto; margin-top: 8px; }
   .app { display: flex; align-items: center; gap: 10px; padding: 7px 2px; font-size: 13px; word-break: break-all; }
   .app input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+  .pa { display: flex; gap: 4px; flex: none; }
+  .pa button { margin: 0; padding: 5px 8px; font-size: 13px; background: #121916; border: 1px solid var(--line); color: var(--text); width: auto; }
+  .pa button.sel { background: var(--accent); color: #062312; border-color: var(--accent); }
+  .app span.pkg { flex: 1; }
+  select { background: #121916; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px; font-size: 14px; }
   input[type=search] { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
                        background: #121916; color: var(--text); font-size: 14px; }
   button { background: var(--accent); color: #062312; border: 0; border-radius: 10px; padding: 10px 14px;
@@ -61,7 +66,7 @@
 </head>
 <body>
   <h1>Robinhood Performance</h1>
-  <div class="sub" id="kernel">CPU profiles · POCO X8 Pro (klee)</div>
+  <div class="sub" id="kernel">CPU and battery profiles</div>
 
   <div class="card">
     <div class="state">
@@ -122,15 +127,53 @@
   </div>
 
   <div class="card">
-    <b>Apps</b>
-    <p class="note">Smart mode uses these lists.</p>
-    <div class="tabs">
-      <button id="t_games" class="sel">🎮 Games</button>
-      <button id="t_reading">📖 Reading</button>
+    <b>🎮 GPU</b>
+    <div class="row">
+      <div><b>GPU control</b><p id="gpuNote">Battery caps the GPU, Performance raises its minimum</p></div>
+      <label class="switch"><input type="checkbox" id="gpu"><span class="slider"></span></label>
     </div>
+    <div class="row"><div><b>GPU maximum in Battery</b><p><span class="val" id="gpu_capVal">70</span>% of the GPU maximum</p></div></div>
+    <input type="range" id="gpu_cap" min="30" max="100" step="5" value="70">
+  </div>
+
+  <div class="card">
+    <b>📱 Refresh rate (Smart mode)</b>
+    <div class="row">
+      <div><b>Refresh rate by app</b><p>Reading apps and games get their own refresh rate. Other apps keep yours.</p></div>
+      <label class="switch"><input type="checkbox" id="refresh"><span class="slider"></span></label>
+    </div>
+    <div class="row"><div><b>📖 Reading</b></div>
+      <select id="refresh_low"><option>30</option><option>40</option><option>48</option><option>50</option><option>60</option><option>90</option></select></div>
+    <div class="row"><div><b>🎮 Games</b></div>
+      <select id="refresh_high"><option>60</option><option>90</option><option>120</option><option>144</option></select></div>
+  </div>
+
+  <div class="card">
+    <b>😴 Smart Doze</b>
+    <div class="row">
+      <div><b>Deep Doze when the screen is off</b><p>After <span class="val" id="doze_delayVal">5</span> min with the screen off, the phone goes to deep Doze at once instead of waiting</p></div>
+      <label class="switch"><input type="checkbox" id="doze"><span class="slider"></span></label>
+    </div>
+    <input type="range" id="doze_delay" min="1" max="30" step="1" value="5">
+  </div>
+
+  <div class="card">
+    <b>📊 Battery since unplug</b>
+    <div class="grid">
+      <div class="stat"><b id="rateOn">–</b><span>Screen on /h</span></div>
+      <div class="stat"><b id="rateOff">–</b><span>Screen off /h</span></div>
+      <div class="stat"><b id="deep">–</b><span>Deep sleep</span></div>
+      <div class="stat"><b id="since">–</b><span>Unplugged</span></div>
+    </div>
+    <p class="note" id="statsNote"></p>
+  </div>
+
+  <div class="card">
+    <b>Profile per app</b>
+    <p class="note">Smart mode: 🔋 Battery · ⚖️ Balanced (default) · 🚀 Performance for each app.</p>
     <input type="search" id="filter" placeholder="Search apps…">
     <div class="apps" id="apps"><div class="note">Loading apps…</div></div>
-    <button id="saveList">Save games</button>
+    <button id="saveList">Save</button>
   </div>
 
   <p class="note">Higher speed means more heat and battery use. Everything goes back to stock when the mode is off.</p>
@@ -138,7 +181,7 @@
 
 <script>
 const RP = "sh /data/adb/modules/robinhood_performance/perf.sh";
-let cbId = 0, allApps = [], tab = "games", loaded = false;
+let cbId = 0, allApps = [], loaded = false;
 const lists = { games: new Set(), reading: new Set() };
 const NAMES = { battery: "🔋 Battery", balanced: "⚖️ Balanced", performance: "🚀 Performance" };
 
@@ -174,6 +217,20 @@ async function refresh() {
   $("smartInfo").classList.toggle("hide", s.mode !== "smart");
   $("manualInfo").classList.toggle("hide", s.mode !== "manual");
   slider("level", s, 70); slider("uclamp", s, 30); slider("cap", s, 70); slider("max_temp", s, 45);
+  slider("gpu_cap", s, 70); slider("doze_delay", s, 5);
+  ["gpu", "refresh", "doze"].forEach((k) => { if (document.activeElement !== $(k)) $(k).checked = s[k] === "1"; });
+  ["refresh_low", "refresh_high"].forEach((k) => { if (document.activeElement !== $(k) && s[k]) $(k).value = s[k]; });
+  $("gpuNote").textContent = s.gpu_node === "1" ? "Battery caps the GPU, Performance raises its minimum"
+    : "Not available on this kernel/ROM (CPU profiles still work)";
+  const hrs = (sec) => parseInt(sec || 0) / 3600;
+  const onH = hrs(s.st_on_s), offH = hrs(s.st_off_s);
+  $("rateOn").textContent = onH >= 0.25 ? (parseInt(s.st_on_drop || 0) / onH).toFixed(1) + "%" : "–";
+  $("rateOff").textContent = offH >= 0.5 ? (parseInt(s.st_off_drop || 0) / offH).toFixed(1) + "%" : "–";
+  $("deep").textContent = s.deep_sleep ? s.deep_sleep + "%" : "–";
+  const up = s.st_since && s.now ? (parseInt(s.now) - parseInt(s.st_since)) / 3600 : 0;
+  $("since").textContent = s.charging === "1" ? "charging" : up.toFixed(1) + " h";
+  $("statsNote").textContent = s.charging === "1" ? "Stats start again when the charger is unplugged." :
+    "Screen on " + onH.toFixed(1) + " h (" + (s.st_on_drop || 0) + "%) · screen off " + offH.toFixed(1) + " h (" + (s.st_off_drop || 0) + "%)" + (s.dozed === "1" ? " · deep Doze now" : "");
 
   const dot = $("dot"); dot.className = "dot";
   const name = NAMES[s.applied] || NAMES.balanced;
@@ -203,46 +260,48 @@ async function refresh() {
 
 ["off", "smart", "manual"].forEach((m) => $("m_" + m).addEventListener("click", async () => { await exec(RP + " mode " + m); refresh(); }));
 ["battery", "balanced", "performance"].forEach((p) => $("p_" + p).addEventListener("click", async () => { await exec(RP + " profile " + p); refresh(); }));
-["level", "uclamp", "cap", "max_temp"].forEach((id) => {
+["gpu", "refresh", "doze"].forEach((k) => $(k).addEventListener("change", async (e) => { await exec(`${RP} set ${k} ${e.target.checked ? 1 : 0}`); refresh(); }));
+["refresh_low", "refresh_high"].forEach((k) => $(k).addEventListener("change", async (e) => { await exec(`${RP} set ${k} ${e.target.value}`); refresh(); }));
+["level", "uclamp", "cap", "max_temp", "gpu_cap", "doze_delay"].forEach((id) => {
   const out = id === "max_temp" ? "tempVal" : id + "Val";
   $(id).addEventListener("input", (e) => $(out).textContent = e.target.value);
   $(id).addEventListener("change", async (e) => { await exec(RP + " set " + id + " " + e.target.value); refresh(); });
 });
 
+function profileOf(p) { return lists.games.has(p) ? "performance" : lists.reading.has(p) ? "battery" : "balanced"; }
+function setProfile(p, prof) {
+  lists.games.delete(p); lists.reading.delete(p);
+  if (prof === "performance") lists.games.add(p);
+  if (prof === "battery") lists.reading.add(p);
+}
 function renderApps() {
-  const set = lists[tab];
   const q = $("filter").value.trim().toLowerCase();
   const list = allApps.filter((p) => !q || p.toLowerCase().includes(q));
-  list.sort((a, b) => (set.has(b) - set.has(a)) || a.localeCompare(b));
+  const rank = (p) => profileOf(p) === "balanced" ? 1 : 0;
+  list.sort((a, b) => (rank(a) - rank(b)) || a.localeCompare(b));
   $("apps").innerHTML = "";
   if (!list.length) { $("apps").innerHTML = '<div class="note">No apps</div>'; return; }
   list.forEach((p) => {
-    const row = document.createElement("label"); row.className = "app";
-    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = set.has(p);
-    cb.addEventListener("change", () => {
-      if (cb.checked) { set.add(p); lists[tab === "games" ? "reading" : "games"].delete(p); } else set.delete(p);
+    const row = document.createElement("div"); row.className = "app";
+    const name = document.createElement("span"); name.className = "pkg"; name.textContent = p;
+    const pa = document.createElement("div"); pa.className = "pa";
+    [["battery", "🔋"], ["balanced", "⚖️"], ["performance", "🚀"]].forEach(([prof, icon]) => {
+      const b = document.createElement("button"); b.textContent = icon;
+      b.classList.toggle("sel", profileOf(p) === prof);
+      b.addEventListener("click", () => { setProfile(p, prof); [...pa.children].forEach((x) => x.classList.remove("sel")); b.classList.add("sel"); });
+      pa.appendChild(b);
     });
-    row.appendChild(cb); row.appendChild(document.createTextNode(p));
+    row.appendChild(name); row.appendChild(pa);
     $("apps").appendChild(row);
   });
 }
-function setTab(t) {
-  tab = t;
-  $("t_games").classList.toggle("sel", t === "games");
-  $("t_reading").classList.toggle("sel", t === "reading");
-  $("saveList").textContent = t === "games" ? "Save games" : "Save reading apps";
-  renderApps();
-}
-$("t_games").addEventListener("click", () => setTab("games"));
-$("t_reading").addEventListener("click", () => setTab("reading"));
 $("filter").addEventListener("input", renderApps);
 $("saveList").addEventListener("click", async () => {
   for (const k of ["games", "reading"]) {
     const v = [...lists[k]].filter((p) => /^[a-zA-Z0-9_.]+$/.test(p)).join(",");
     await exec(`${RP} set ${k} ${v || ","}`);
   }
-  const label = $("saveList").textContent;
-  $("saveList").textContent = "Saved ✓"; setTimeout(() => $("saveList").textContent = label, 1500);
+  $("saveList").textContent = "Saved ✓"; setTimeout(() => $("saveList").textContent = "Save", 1500);
 });
 
 (async () => {

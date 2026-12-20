@@ -1,11 +1,7 @@
 #!/system/bin/sh
-ui_print "- Robinhood Control (bypass charging) by @dv_Achraf"
+ui_print "- Robinhood Control v1.9.0 by @dv_Achraf"
 DEV=$(getprop ro.product.vendor.device); [ -n "$DEV" ] || DEV=$(getprop ro.product.device)
-case "$DEV" in
-	klee*) ui_print "- Device: $DEV" ;;
-	*) ui_print "! Made for POCO X8 Pro (klee). This device: $DEV"
-	   ui_print "! Installing anyway: it only works if smart_chg exists" ;;
-esac
+ui_print "- Device: $DEV"
 if [ -e /sys/class/power_supply/battery/smart_chg ]; then
 	ui_print "- smart_chg found: bypass charging supported"
 else

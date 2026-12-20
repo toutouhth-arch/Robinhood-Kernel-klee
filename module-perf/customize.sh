@@ -1,10 +1,12 @@
 #!/system/bin/sh
-ui_print "- Robinhood Performance by @dv_Achraf"
+ui_print "- Robinhood Performance v1.9.0 by @dv_Achraf"
 DEV=$(getprop ro.product.vendor.device); [ -n "$DEV" ] || DEV=$(getprop ro.product.device)
-case "$DEV" in
-	klee*) ui_print "- Device: $DEV" ;;
-	*) ui_print "! Made for POCO X8 Pro (klee). This device: $DEV" ;;
-esac
+ui_print "- Device: $DEV"
+if ls -d /sys/class/devfreq/*mali* /sys/class/devfreq/*gpu* >/dev/null 2>&1; then
+	ui_print "- GPU control: supported"
+else
+	ui_print "- GPU control: not available on this kernel (CPU profiles still work)"
+fi
 ui_print "- Mode starts OFF: choose Smart or Manual with the Action button or the WebUI"
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/perf.sh" 0 0 0755

@@ -1,6 +1,6 @@
 id=robinhood_performance
 name=Robinhood Performance
-version=v1.2.0
-versionCode=3
+version=v1.9.0
+versionCode=19
 author=@dv_Achraf
-description=🧠 CPU profiles for POCO X8 Pro (klee): Smart, Battery, Balanced, Performance
+description=🧠 Smart CPU/GPU profiles, refresh rate, deep Doze and battery stats

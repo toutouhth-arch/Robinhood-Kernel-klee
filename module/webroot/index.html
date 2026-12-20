@@ -22,7 +22,7 @@
   .dot.on { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
   .dot.warn { background: var(--warn); }
   .big { font-size: 17px; font-weight: 600; }
-  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
   .stat { background: #121916; border-radius: 10px; padding: 8px 6px; text-align: center; }
   .stat b { display: block; font-size: 16px; }
   .stat span { color: var(--muted); font-size: 11px; }
@@ -51,7 +51,7 @@
 </head>
 <body>
   <h1>Robinhood Control</h1>
-  <div class="sub" id="kernel">Bypass charging · POCO X8 Pro (klee)</div>
+  <div class="sub" id="kernel">Bypass and smart charging</div>
 
   <div class="card">
     <div class="state">
@@ -66,6 +66,8 @@
       <div class="stat"><b id="temp">–</b><span>Temp</span></div>
       <div class="stat"><b id="cur">–</b><span>Current</span></div>
       <div class="stat"><b id="chg">–</b><span>Charger</span></div>
+      <div class="stat"><b id="watt">–</b><span>Power</span></div>
+      <div class="stat"><b id="volt">–</b><span>Voltage</span></div>
     </div>
   </div>
 
@@ -91,6 +93,26 @@
   </div>
 
   <div class="card">
+    <div class="row">
+      <div><b>🌡️ Heat guard</b><p>Pause charging at <span class="val" id="heatVal">42</span>°C, run from the cable until it cools 3°C</p></div>
+      <label class="switch"><input type="checkbox" id="heat_guard"><span class="slider"></span></label>
+    </div>
+    <input type="range" id="heat_max" min="36" max="48" step="1" value="42">
+    <div class="row">
+      <div><b>🌙 Night charging</b><p>From <span class="val" id="startVal">22</span>:00 charge to <span class="val" id="nlVal">80</span>%, then to 100% before <span class="val" id="fullVal">07:00</span></p></div>
+      <label class="switch"><input type="checkbox" id="night"><span class="slider"></span></label>
+    </div>
+    <p class="note">Night start</p>
+    <input type="range" id="night_start" min="18" max="23" step="1" value="22">
+    <p class="note">Night limit</p>
+    <input type="range" id="night_limit" min="50" max="95" step="5" value="80">
+    <div class="row">
+      <div><b>Full by</b><p>Used when no alarm is set. Next alarm: <span class="val" id="alarmVal">none</span></p></div>
+      <input type="time" id="full_by" value="07:00" style="width:auto;margin:0">
+    </div>
+  </div>
+
+  <div class="card">
     <b>Games</b>
     <p class="note">Apps that turn on bypass when "Auto: games" is on.</p>
     <input type="search" id="filter" placeholder="Search apps…">
@@ -98,8 +120,7 @@
     <button id="saveGames">Save games</button>
   </div>
 
-  <p class="note">Uses the stock Xiaomi charger pause. Charger protections stay active. In heavy games the
-    battery can still help the charger a little.</p>
+  <p class="note">Uses the stock Xiaomi charger pause. Charger protections stay active. Charging is always given back before a reboot or power off.</p>
   <p class="note err" id="err"></p>
 
 <script>
@@ -127,9 +148,16 @@ async function refresh() {
   $("err").textContent = "";
   const s = parse(r.out); conf = s;
   $("kernel").textContent = "Kernel " + (s.kernel || "");
-  ["bypass", "auto_game", "auto_limit", "guard"].forEach((k) => {
+  ["bypass", "auto_game", "auto_limit", "guard", "heat_guard", "night"].forEach((k) => {
     if (document.activeElement !== $(k)) $(k).checked = s[k] === "1";
   });
+  [["heat_max", "heatVal", 42], ["night_start", "startVal", 22], ["night_limit", "nlVal", 80]].forEach(([k, out, d]) => {
+    if (document.activeElement !== $(k)) $(k).value = s[k] || d;
+    $(out).textContent = $(k).value;
+  });
+  if (document.activeElement !== $("full_by")) $("full_by").value = s.full_by || "07:00";
+  $("alarmVal").textContent = s.next_alarm || "none";
+  $("fullVal").textContent = s.next_alarm ? s.next_alarm + " (alarm)" : $("full_by").value;
   if (document.activeElement !== $("limit")) { $("limit").value = s.limit || 80; }
   if (document.activeElement !== $("min_level")) { $("min_level").value = s.min_level || 20; }
   $("limitVal").textContent = $("limit").value; $("minVal").textContent = $("min_level").value;
@@ -142,6 +170,10 @@ async function refresh() {
     dot.classList.add("warn");
     $("stateText").textContent = "Battery low: charging";
     $("stateNote").textContent = "Bypass resumes at " + (parseInt(s.min_level || 20) + 5) + "%";
+  } else if (s.applied === "1" && s.reason === "hot") {
+    dot.classList.add("warn");
+    $("stateText").textContent = "Hot: charging paused";
+    $("stateNote").textContent = "Running from the cable until the battery cools";
   } else if (s.applied === "1") {
     dot.classList.add("on");
     $("stateText").textContent = "Bypass ON";
@@ -155,16 +187,24 @@ async function refresh() {
   const ua = parseInt(s.current_now || "0");
   $("cur").textContent = isNaN(ua) ? "–" : Math.round(ua / 1000) + " mA";
   $("chg").textContent = s.online === "1" ? "Yes" : "No";
+  const uv = parseInt(s.voltage_now || "0");
+  $("volt").textContent = uv > 0 ? (uv / 1e6).toFixed(2) + " V" : "–";
+  $("watt").textContent = (uv > 0 && !isNaN(ua)) ? (Math.abs(ua) * uv / 1e12).toFixed(1) + " W" : "–";
   if (!games.size && s.games) games = new Set(s.games.split(",").filter(Boolean));
 }
 
 async function setKey(k, v) { await exec(`${RH} set ${k} ${v}`); refresh(); }
-["bypass", "auto_game", "auto_limit", "guard"].forEach((k) =>
+["bypass", "auto_game", "auto_limit", "guard", "heat_guard", "night"].forEach((k) =>
   $(k).addEventListener("change", (e) => setKey(k, e.target.checked ? 1 : 0)));
 $("limit").addEventListener("input", (e) => $("limitVal").textContent = e.target.value);
 $("limit").addEventListener("change", (e) => setKey("limit", e.target.value));
 $("min_level").addEventListener("input", (e) => $("minVal").textContent = e.target.value);
 $("min_level").addEventListener("change", (e) => setKey("min_level", e.target.value));
+[["heat_max", "heatVal"], ["night_start", "startVal"], ["night_limit", "nlVal"]].forEach(([k, out]) => {
+  $(k).addEventListener("input", (e) => $(out).textContent = e.target.value);
+  $(k).addEventListener("change", (e) => setKey(k, e.target.value));
+});
+$("full_by").addEventListener("change", (e) => { if (/^[0-2][0-9]:[0-5][0-9]$/.test(e.target.value)) setKey("full_by", e.target.value); });
 
 function renderApps() {
   const q = $("filter").value.trim().toLowerCase();

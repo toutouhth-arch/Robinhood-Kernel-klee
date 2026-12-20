@@ -1,6 +1,6 @@
 id=robinhood_control
 name=Robinhood Control
-version=v1.1.0
-versionCode=3
+version=v1.9.0
+versionCode=19
 author=@dv_Achraf
-description=🔋 Bypass charging for POCO X8 Pro (klee): manual, games, charge limit
+description=🔋 Bypass charging, charge limit, night charging and heat guard
